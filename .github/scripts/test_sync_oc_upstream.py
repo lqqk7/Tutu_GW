@@ -51,6 +51,17 @@ class RulesetAnchorTest(unittest.TestCase):
         provider = (ROOT / SYNC.CN_HTTPDNS_PROVIDER).read_text()
         self.assertIn("DOMAIN-SUFFIX,dns.weixin.qq.com", provider)
 
+    def test_cn_policy_resolvers_are_direct(self):
+        provider = (ROOT / SYNC.CN_HTTPDNS_PROVIDER).read_text().splitlines()
+        for path in (SYNC.BASE_CONFIG, SYNC.CLIENT_BASE_CONFIG):
+            policy = (ROOT / path).read_text().split('"geosite:cn":\n', 1)[1]
+            hosts = re.match(r"(?:\s+- https://[^\n]+\n)+", policy).group()
+            hosts = re.findall(r"https://([^/]+)/", hosts)
+            self.assertTrue(hosts)
+            for host in hosts:
+                with self.subTest(path=path, host=host):
+                    self.assertIn(f"  - DOMAIN,{host}", provider)
+
     def test_missing_anchor_fails_closed(self):
         with self.assertRaises(RuntimeError):
             SYNC.insert_custom_rulesets(["[custom]"])

@@ -92,6 +92,10 @@ CN_HTTPDNS_RULES = [
     "DOMAIN-SUFFIX,paydns.weixin.qq.com",
     "DOMAIN-SUFFIX,paydns.wechatpay.cn",
     "DOMAIN-SUFFIX,dns.qq.com",
+    # nameserver-policy resolvers for geosite:cn. respect-rules sends them through
+    # the rules, and a proxied lookup makes CN domains resolve to overseas CDN nodes.
+    "DOMAIN,dns.alidns.com",
+    "DOMAIN,doh.pub",
 ]
 
 BASE_CONFIG_TEXT = """\

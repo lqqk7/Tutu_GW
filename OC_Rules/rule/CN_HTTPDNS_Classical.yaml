@@ -6,3 +6,5 @@ payload:
   - DOMAIN-SUFFIX,paydns.weixin.qq.com
   - DOMAIN-SUFFIX,paydns.wechatpay.cn
   - DOMAIN-SUFFIX,dns.qq.com
+  - DOMAIN,dns.alidns.com
+  - DOMAIN,doh.pub
