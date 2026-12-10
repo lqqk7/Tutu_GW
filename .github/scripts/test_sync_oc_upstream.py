@@ -299,5 +299,62 @@ class ClientConfigTest(unittest.TestCase):
         self.assertIn("  enhanced-mode: fake-ip\n", client_dns)
 
 
+class FriendConfigTest(unittest.TestCase):
+    def test_friend_config_is_derived_from_client_and_drops_personal_rules(self):
+        client = (ROOT / SYNC.CLIENT_TARGET).read_text()
+        friend = (ROOT / SYNC.FRIEND_TARGET).read_text()
+        self.assertEqual(friend, SYNC.build_friend_config(client))
+        SYNC.validate_friend_generated(friend)
+        self.assertIn(SYNC.CLIENT_BASE_LINE, friend)
+        self.assertNotIn("include_remarks=", friend)
+        self.assertNotIn("Polymarket", friend)
+        self.assertNotIn("AD5X", friend)
+
+    def test_friend_manual_group_accepts_arbitrary_nodes_with_reject_fallback(self):
+        friend = (ROOT / SYNC.FRIEND_TARGET).read_text()
+        groups = ini_groups(friend)
+        manual = groups["🚀 手动选择"]
+        self.assertEqual(manual["type"], "select")
+        self.assertEqual(manual["members"], [SYNC.FRIEND_MANUAL_NODE_FILTER, "[]REJECT"])
+        pattern = re.compile(manual["members"][0])
+        for node in ("US-9929-YS", "US-4837-YS", "US-CN2GIA-YS", "JP-01", "HK-01"):
+            self.assertIsNotNone(pattern.search(node), node)
+        for line in friend.splitlines():
+            if line.startswith("custom_proxy_group="):
+                for part in line.split("`")[2:]:
+                    if part.startswith("[]"):
+                        self.assertIn(part[2:], set(groups) | {"DIRECT", "REJECT"})
+
+    def test_friend_ai_group_is_fail_closed_and_guards_hold(self):
+        friend = (ROOT / SYNC.FRIEND_TARGET).read_text()
+        groups = ini_groups(friend)
+        graph = {name: [m[2:] for m in fields["members"] if m.startswith("[]")]
+                 for name, fields in groups.items()}
+        for name, fields in groups.items():
+            for member in fields["members"]:
+                if not member.startswith("[]"):
+                    graph[name].extend(node for node in ("US-9929-YS", "US-4837-YS", "US-CN2GIA-YS")
+                                       if re.search(member, node))
+
+        def leaves(name, ancestors=()):
+            self.assertNotIn(name, ancestors, "Proxy group cycle")
+            if name not in graph:
+                return {name}
+            return set().union(*(leaves(member, (*ancestors, name)) for member in graph[name]))
+
+        self.assertEqual(leaves("🤖 AI服务"), {"US-9929-YS", "US-4837-YS", "US-CN2GIA-YS", "REJECT"})
+
+        rules = rulesets(friend)
+        self.assertEqual(rules[:2], [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET])
+        direct_dns = next(i for i, line in enumerate(rules) if "CN_HTTPDNS_Classical.yaml" in line)
+        enc_dns = next(i for i, line in enumerate(rules) if "Encrypted_DNS_Domain.yaml" in line)
+        self.assertLess(direct_dns, enc_dns)
+        for index, line in enumerate(rules):
+            group, match = line.removeprefix("ruleset=").split(",", 1)
+            if group not in {"REJECT", "🎯 全球直连"}:
+                self.assertLess(index + 1, len(rules))
+                self.assertEqual(rules[index + 1], f"ruleset=REJECT,{match}")
+
+
 if __name__ == "__main__":
     unittest.main()

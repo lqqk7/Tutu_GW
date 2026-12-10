@@ -19,6 +19,7 @@ RAW_BASE = os.environ.get(
 TARGET = Path("OC_Rules/Custom_Clash_Lite.ini")
 BASE_CONFIG = Path("OC_Rules/Custom_Clash_Base.yaml")
 CLIENT_TARGET = Path("OC_Rules/Custom_Clash_Client.ini")
+FRIEND_TARGET = Path("OC_Rules/Custom_Clash_Friend.ini")
 CLIENT_BASE_CONFIG = Path("OC_Rules/Custom_Clash_Client_Base.yaml")
 BASE_LINE = f"clash_rule_base={RAW_BASE}/{BASE_CONFIG}"
 CLIENT_BASE_LINE = f"clash_rule_base={RAW_BASE}/{CLIENT_BASE_CONFIG}"
@@ -39,6 +40,8 @@ INCLUDE_REMARKS = f"include_remarks={INCLUDE_REMARKS_FILTER}"
 
 MANUAL_NODE_FILTER = r"(?i)^US-RELAY-.+$"
 MANUAL_GROUP = f"custom_proxy_group=🚀 手动选择`select`{MANUAL_NODE_FILTER}`[]REJECT"
+FRIEND_MANUAL_NODE_FILTER = r".*"
+FRIEND_MANUAL_GROUP = f"custom_proxy_group=🚀 手动选择`select`{FRIEND_MANUAL_NODE_FILTER}`[]REJECT"
 
 # api.asailor.org drops native base groups and cannot accept inline providers.
 # Its converter preserves these literal rules, including the complete AND.
@@ -47,10 +50,15 @@ QUIC_BLOCK_RULESET = "ruleset=REJECT,[]AND,((NETWORK,UDP),(DST-PORT,443))"
 # Mainland IPv6 stays direct: cellular WeChat CDN uploads use IPv6 and break under the blanket block.
 CN_IPV6_DIRECT_RULESET = "ruleset=🎯 全球直连,[]AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))"
 
+AD5X_GROUP = "🖨️ AD5X切片"
+AD5X_RULESET = f"ruleset={AD5X_GROUP},clash-classic:{RAW_BASE}/OC_Rules/rule/AD5X_Classical.yaml,28800"
+AD5X_PROXY_GROUP = f"custom_proxy_group={AD5X_GROUP}`select`[]🎯 全球直连`[]🚀 手动选择"
+CN_HTTPDNS_RULESET = f"ruleset=🎯 全球直连,clash-classic:{RAW_BASE}/OC_Rules/rule/CN_HTTPDNS_Classical.yaml,28800"
+
 CUSTOM_RULESETS = [
-    f"ruleset=🖨️ AD5X切片,clash-classic:{RAW_BASE}/OC_Rules/rule/AD5X_Classical.yaml,28800",
+    AD5X_RULESET,
     # WeChat picks upload servers via its HTTPDNS; resolving it abroad breaks image sends.
-    f"ruleset=🎯 全球直连,clash-classic:{RAW_BASE}/OC_Rules/rule/CN_HTTPDNS_Classical.yaml,28800",
+    CN_HTTPDNS_RULESET,
     "ruleset=🚀 手动选择,clash-domain:https://testingcf.jsdelivr.net/gh/Aethersailor/Custom_OpenClash_Rules@main/rule/Encrypted_DNS_Domain.yaml,28800",
     "ruleset=🚀 手动选择,clash-classic:https://testingcf.jsdelivr.net/gh/Aethersailor/Custom_OpenClash_Rules@main/rule/Encrypted_DNS_Classical_IP.yaml,28800",
 ]
@@ -59,7 +67,7 @@ CUSTOM_PROXY_GROUPS = [
     POLYMARKET_PROXY_GROUP,
     MANUAL_GROUP,
     "custom_proxy_group=🤖 AI服务`select`[]🚀 手动选择",
-    "custom_proxy_group=🖨️ AD5X切片`select`[]🎯 全球直连`[]🚀 手动选择",
+    AD5X_PROXY_GROUP,
     "custom_proxy_group=🚀 GitHub`select`[]🚀 手动选择`[]🎯 全球直连",
     "custom_proxy_group=📢 谷歌FCM`select`[]🚀 手动选择`[]🎯 全球直连",
     "custom_proxy_group=🇬 谷歌服务`select`[]🚀 手动选择`[]🎯 全球直连",
@@ -383,6 +391,72 @@ def build_client_config(text: str) -> str:
     return text
 
 
+def build_friend_config(client_text: str) -> str:
+    polymarket_guard = f"ruleset=REJECT,{POLYMARKET_RULESET.removeprefix(f'ruleset={POLYMARKET_GROUP},')}"
+    ad5x_guard = f"ruleset=REJECT,{AD5X_RULESET.removeprefix(f'ruleset={AD5X_GROUP},')}"
+    drop_lines = [
+        INCLUDE_REMARKS,
+        POLYMARKET_RULESET,
+        polymarket_guard,
+        AD5X_RULESET,
+        ad5x_guard,
+        POLYMARKET_PROXY_GROUP,
+        AD5X_PROXY_GROUP,
+    ]
+    lines = client_text.splitlines()
+    for target in drop_lines:
+        if lines.count(target) != 1:
+            raise RuntimeError(f"Friend config removal anchor not found exactly once: {target}")
+    drop_set = set(drop_lines)
+    filtered = [line for line in lines if line not in drop_set]
+    if filtered.count(MANUAL_GROUP) != 1:
+        raise RuntimeError(f"Friend config manual group not found exactly once: {MANUAL_GROUP}")
+    filtered = [FRIEND_MANUAL_GROUP if line == MANUAL_GROUP else line for line in filtered]
+    return "\n".join(filtered).rstrip() + "\n"
+
+
+def validate_friend_generated(text: str) -> None:
+    required = [
+        "[custom]",
+        CLIENT_BASE_LINE,
+        CN_IPV6_DIRECT_RULESET,
+        IPV6_BLOCK_RULESET,
+        QUIC_BLOCK_RULESET,
+        AI_RULESET,
+        CN_HTTPDNS_RULESET,
+        FRIEND_MANUAL_GROUP,
+        "enable_rule_generator=true",
+        "overwrite_original_rules=true",
+    ]
+    missing = [item for item in required if item not in text]
+    if missing:
+        raise RuntimeError(f"Generated friend config missing required content: {missing}")
+
+    for unwanted in ("include_remarks=", "Polymarket", AD5X_GROUP, "AD5X_Classical.yaml"):
+        if unwanted in text:
+            raise RuntimeError(f"Unexpected personal content in friend config: {unwanted}")
+
+    custom_group_lines = [line for line in text.splitlines() if line.startswith("custom_proxy_group=")]
+    forbidden = [
+        line
+        for line in custom_group_lines
+        if any(region in line for region in FORBIDDEN_REGION_GROUPS)
+    ]
+    if forbidden:
+        raise RuntimeError(f"Forbidden region groups remain in friend config: {forbidden}")
+
+    if any(is_forbidden_line(line) for line in text.splitlines()
+           if not line.startswith("ruleset=REJECT,")
+           and line != FRIEND_MANUAL_GROUP):
+        raise RuntimeError("Forbidden ad-block/reject content remains in friend config")
+
+    if "全部节点" in text or "机场自动" in text:
+        raise RuntimeError("Unexpected legacy group remains in friend config")
+
+    if any(legacy in text for legacy in ("自建优先", "🔒 RELAY", "9929", "`fallback`")):
+        raise RuntimeError("Retired proxy groups remain in friend config")
+
+
 def validate_generated(text: str, replacements: list[tuple[str, str]] = []) -> None:
     required = [
         "[custom]",
@@ -444,13 +518,16 @@ def main() -> int:
     validate_generated(output)
     client_output = build_client_config(output)
     validate_generated(client_output, CLIENT_REPLACEMENTS)
+    friend_output = build_friend_config(client_output)
+    validate_friend_generated(friend_output)
 
     TARGET.parent.mkdir(parents=True, exist_ok=True)
     TARGET.write_text(output, encoding="utf-8")
     CLIENT_TARGET.write_text(client_output, encoding="utf-8")
+    FRIEND_TARGET.write_text(friend_output, encoding="utf-8")
     write_base_config()
     write_custom_providers()
-    print(f"Synced OpenClash Lite config into {TARGET} and {CLIENT_TARGET}")
+    print(f"Synced OpenClash Lite config into {TARGET}, {CLIENT_TARGET}, and {FRIEND_TARGET}")
     return 0
 
 
