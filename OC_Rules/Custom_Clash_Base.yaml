@@ -60,11 +60,67 @@ dns:
   proxy-server-nameserver:
     - tls://1.1.1.1:853
     - tls://8.8.8.8:853
-  nameserver:
+  nameserver: &proxy-dns
     - https://cloudflare-dns.com/dns-query#🚀 手动选择
     - https://dns.google/dns-query#🚀 手动选择
     - https://dns.quad9.net/dns-query#🚀 手动选择
   nameserver-policy:
+    "+.anthropic.com": *proxy-dns
+    "+.claude.ai": *proxy-dns
+    "+.claude.com": *proxy-dns
+    "+.clau.de": *proxy-dns
+    "+.claudeusercontent.com": *proxy-dns
+    "+.claudemcpclient.com": *proxy-dns
+    "+.claudemcpcontent.com": *proxy-dns
+    "+.ant.dev": *proxy-dns
+    "+.antspace.dev": *proxy-dns
+    "anthropic.auth0.com": *proxy-dns
+    "anthropic-com.ghost.io": *proxy-dns
+    "anthropic.com.cdn.cloudflare.net": *proxy-dns
+    "servd-anthropic-website.b-cdn.net": *proxy-dns
+    "+.openai.com": *proxy-dns
+    "cdn.openaimerge.com": *proxy-dns
+    "+.sora.com": *proxy-dns
+    "+.chatgpt.com": *proxy-dns
+    "+.oaistatic.com": *proxy-dns
+    "+.oaiusercontent.com": *proxy-dns
+    "+.oaicdn.com": *proxy-dns
+    "+.oaistatsig.com": *proxy-dns
+    "+.generativeai.google": *proxy-dns
+    "+.deepmind.google": *proxy-dns
+    "+.ai.google.dev": *proxy-dns
+    "+.notebooklm.google": *proxy-dns
+    "aistudio.google.com": *proxy-dns
+    "makersuite.google.com": *proxy-dns
+    "alkalicore-pa.clients6.google.com": *proxy-dns
+    "generativelanguage.googleapis.com": *proxy-dns
+    "aiplatform.googleapis.com": *proxy-dns
+    "cloudaicompanion.googleapis.com": *proxy-dns
+    "cloudcode-pa.googleapis.com": *proxy-dns
+    "+.notebooklm.google.com": *proxy-dns
+    "+.gemini.google.com": *proxy-dns
+    "+.antigravity.google": *proxy-dns
+    "+.cursor.com": *proxy-dns
+    "+.cursor.sh": *proxy-dns
+    "+.cursor-cdn.com": *proxy-dns
+    "+.getcursor.com": *proxy-dns
+    "+.anysphere.co": *proxy-dns
+    "+.githubcopilot.com": *proxy-dns
+    "copilot.microsoft.com": *proxy-dns
+    "copilot-proxy.githubusercontent.com": *proxy-dns
+    "+.openai.azure.com": *proxy-dns
+    "gateway.ai.cloudflare.com": *proxy-dns
+    "+.openrouter.ai": *proxy-dns
+    "+.perplexity.ai": *proxy-dns
+    "+.pplx.ai": *proxy-dns
+    "+.x.ai": *proxy-dns
+    "+.grok.com": *proxy-dns
+    "+.huggingface.co": *proxy-dns
+    "+.huggingface.com": *proxy-dns
+    "+.hf.co": *proxy-dns
+    "+.hf.space": *proxy-dns
+    "+.tavily.com": *proxy-dns
+    "+.tavily.ai": *proxy-dns
     "geosite:cn":
       - https://dns.alidns.com/dns-query
       - https://doh.pub/dns-query

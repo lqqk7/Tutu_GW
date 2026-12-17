@@ -152,8 +152,7 @@ class NodeFilterTest(unittest.TestCase):
         anchor = "ruleset=🎯 全球直连,[]GEOIP,private,no-resolve"
         general = "ruleset=🚀 手动选择,[]GEOSITE,gfw"
         result = SYNC.insert_priority_rulesets([anchor, general])
-        self.assertEqual(result, [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET,
-                                  SYNC.IPV6_BLOCK_RULESET, anchor, SYNC.QUIC_BLOCK_RULESET,
+        self.assertEqual(result, [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET, anchor, SYNC.QUIC_BLOCK_RULESET,
                                   SYNC.POLYMARKET_RULESET, SYNC.AI_RULESET, general])
         with self.assertRaises(RuntimeError):
             SYNC.insert_priority_rulesets([general])
@@ -161,8 +160,7 @@ class NodeFilterTest(unittest.TestCase):
             SYNC.insert_priority_rulesets([anchor, anchor])
         for path in (SYNC.TARGET, SYNC.CLIENT_TARGET):
             rules = rulesets((ROOT / path).read_text())
-            self.assertEqual(rules[:4], SYNC.insert_fail_closed_guards(
-                [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET]))
+            self.assertEqual(rules[:2], [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET])
             self.assertLess(rules.index(anchor), rules.index(SYNC.QUIC_BLOCK_RULESET))
             self.assertLess(rules.index(SYNC.QUIC_BLOCK_RULESET), rules.index(SYNC.POLYMARKET_RULESET))
             self.assertLess(rules.index(SYNC.POLYMARKET_RULESET), rules.index(SYNC.AI_RULESET))
@@ -199,31 +197,35 @@ class NodeFilterTest(unittest.TestCase):
 
 
 class AIProviderTest(unittest.TestCase):
-    def test_ai_dependencies_and_location_checks_are_scoped(self):
-        rules = SYNC.service_rules()["AI"]
+    def test_private_dns_is_only_for_ai_hosts(self):
+        hosts = SYNC.ai_dns_hosts()
+        for host in ("+.anthropic.com", "+.claude.ai", "+.chatgpt.com", "+.openai.com",
+                     "+.githubcopilot.com", "copilot.microsoft.com", "generativelanguage.googleapis.com",
+                     "+.gemini.google.com", "+.cursor.com", "+.openrouter.ai"):
+            self.assertIn(host, hosts)
+        for host in ("apple.com", "googleapis.com", "microsoft.com", "github.com", "cloudflare.com",
+                     "sentry.io", "ip.cn", "ip138.com", "time.apple.com", "pool.ntp.org", "hcaptcha.com"):
+            self.assertNotIn(host, hosts)
+            self.assertNotIn("+." + host, hosts)
+        for base in (SYNC.BASE_CONFIG_TEXT, SYNC.CLIENT_BASE_CONFIG_TEXT):
+            scoped = base.split("  nameserver-policy:\n")[1].split('    "geosite:cn":')[0]
+            self.assertEqual(scoped.splitlines(), [f'    "{host}": *proxy-dns' for host in hosts])
+            self.assertEqual(base.count("nameserver: &proxy-dns"), 1)
+            self.assertEqual(base.count("/dns-query#🚀 手动选择"), 3)
 
-        def matches(host):
+    def test_no_global_time_ip_or_stun_capture(self):
+        rules = SYNC.service_rules()["AI"]
+        self.assertEqual(rules, (ROOT / SYNC.SURGE_RULE_DIR / "AI.list").read_text().splitlines())
+        for host in ("time.apple.com", "time.windows.com", "ntp.aliyun.com", "cn.pool.ntp.org",
+                     "my.ip.cn", "2026.ip138.com", "ip.taobao.com", "stun.l.google.com", "humb.apple.com"):
             for rule in rules:
                 kind, value = rule.split(",", 1)
-                if kind == "DOMAIN" and host == value:
-                    return True
-                if kind == "DOMAIN-SUFFIX" and (host == value or host.endswith("." + value)):
-                    return True
-                if kind == "DOMAIN-KEYWORD" and value in host:
-                    return True
-            return False
-
-        for host in ("api.anthropic.com", "js.hcaptcha.com", "maps.googleapis.com", "withpersona.com",
-                     "rum.browser-intake-datadoghq.com", "browser-intake-us3-datadoghq.com",
-                     "o123.ingest.us.sentry.io", "api.siftscience.com", "humb.apple.com",
-                     "ip.net.coffee", "2026.ip138.com", "my.ip.cn", "ip.taobao.com", "api.ipify.org",
-                     "worldtimeapi.org", "stun.l.google.com", "stun.cloudflare.com",
-                     "time.apple.com", "time.windows.com",
-                     "ntp.aliyun.com", "cn.pool.ntp.org", "time.cloudflare.com"):
-            self.assertTrue(matches(host), host)
-        for host in ("www.apple.com", "www.taobao.com", "www.baidu.com", "polymarket.com",
-                     "stun.qq.com", "ip.taobao.com.example.org", "sentry.ppy.sh", "ntp.lan"):
-            self.assertFalse(matches(host), host)
+                if kind == "DOMAIN":
+                    self.assertNotEqual(host, value)
+                if kind == "DOMAIN-SUFFIX":
+                    self.assertFalse(host == value or host.endswith("." + value))
+        for path in (SYNC.TARGET, SYNC.CLIENT_TARGET, SYNC.FRIEND_TARGET, SYNC.SURGE_TARGET):
+            self.assertNotIn("PORT,123)", (ROOT / path).read_text())
 
     def test_provider_preserves_source_rules_and_no_resolve(self):
         source = list(dict.fromkeys(rule for line in (ROOT / SYNC.AI_RULES).read_text().splitlines()
@@ -331,6 +333,20 @@ class ClientConfigTest(unittest.TestCase):
 
 
 class SurgeConfigTest(unittest.TestCase):
+    def test_ai_domain_routing_survives_missing_remote_resources(self):
+        rules = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()
+        for host in SYNC.ai_dns_hosts():
+            required = ("DOMAIN-SUFFIX," + host[2:] if host.startswith("+.") else "DOMAIN," + host)
+            self.assertIn(required, SYNC.service_rules()["AI"])
+            self.assertIn(required + ",🤖 AI服务", rules)
+        first = next(i for i, line in enumerate(rules) if line.endswith(",🤖 AI服务"))
+        self.assertTrue(all("no-resolve" in line for line in rules[:first] if "IP-CIDR" in line or "GEOIP" in line))
+        self.assertLess(rules.index("AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT"), first)
+        self.assertIn("use-local-host-item-for-proxy = false", SYNC.build_surge_config())
+        processes = [line.split(",")[1] for line in rules if line.startswith("PROCESS-NAME,")]
+        self.assertCountEqual(processes, ["/Applications/ChatGPT.app/", "/Applications/Claude.app/",
+                                          "/Applications/Cursor.app/", "claude", "codex"])
+
     def test_template_is_private_data_free_and_uses_shared_policy_groups(self):
         template = (ROOT / SYNC.SURGE_TARGET).read_text()
         self.assertEqual(template, SYNC.build_surge_config())
@@ -362,8 +378,7 @@ class SurgeConfigTest(unittest.TestCase):
 
     def test_rule_order_and_service_sources(self):
         text = SYNC.build_surge_config(local=True)
-        ordered = ["AND,((PROTOCOL,UDP),(DEST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🤖 AI服务",
-                   "AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
+        ordered = ["AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
                    "IP-CIDR6,::/0,REJECT,no-resolve", "TutuGW/private-ip.list",
                    "AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT", "RULE-SET,Polymarket,",
                    "RULE-SET,AI,", "TutuGW/Custom_Direct.list", "RULE-SET,CN_HTTPDNS,",
@@ -372,25 +387,9 @@ class SurgeConfigTest(unittest.TestCase):
                    "DEST-PORT,444-65535,", "FINAL,🐟 漏网之鱼"]
         indices = [text.index(s) for s in ordered]
         self.assertEqual(indices, sorted(indices))
-        for label, source in SYNC.service_rules(surge=True).items():
+        for label, source in SYNC.service_rules().items():
             inline = text.split(f"[Ruleset {label}]\n")[1].split("\n\n")[0].splitlines()
             self.assertEqual(inline, source)
-
-    def test_external_ntp_is_udp_only_in_both_rule_formats(self):
-        self.assertEqual(SYNC.CN_IPV6_NTP_RULESET,
-                         "ruleset=🤖 AI服务,[]AND,((NETWORK,UDP),(DST-PORT,123),"
-                         "(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))")
-        clash = SYNC.service_rules()["AI"]
-        surge = SYNC.service_rules(surge=True)["AI"]
-        self.assertEqual(clash.count("AND,((NETWORK,UDP),(DST-PORT,123))"), 1)
-        self.assertEqual(surge.count("AND,((PROTOCOL,UDP),(DEST-PORT,123))"), 1)
-        self.assertEqual(surge, [SYNC.NTP_SURGE if r == SYNC.NTP_CLASH else r for r in clash])
-        self.assertEqual(surge, (ROOT / SYNC.SURGE_RULE_DIR / "AI.list").read_text().splitlines())
-        SYNC.validate_surge_list("AI", "\n".join(surge))
-        for name, rule in (("AI", SYNC.NTP_CLASH), ("AI", SYNC.NTP_SURGE.replace("UDP", "TCP")),
-                           ("private", SYNC.NTP_SURGE), ("AI", SYNC.NTP_SURGE + ",DIRECT")):
-            with self.assertRaises(ValueError):
-                SYNC.validate_surge_list(name, rule)
 
     def test_remote_sets_preserve_order_policy_and_no_resolve(self):
         remote = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()
@@ -415,7 +414,7 @@ class SurgeConfigTest(unittest.TestCase):
                 SYNC, "fetch_text", return_value="DOMAIN,example.org"), patch.dict(
                 os.environ, SURGE_SUSPEND_SSIDS="NeverPublish", SURGE_POLICY_URL="https://example.org/private"):
             ai = Path(tmp) / "AI.list"
-            ai.write_text("DOMAIN,new.example\nDOMAIN,new.example\n")
+            ai.write_text("DOMAIN,new.example # ai-dns\nDOMAIN,new.example\n")
             with patch.object(SYNC, "AI_RULES", ai):
                 SYNC.publish_surge_rules()
             profile = SYNC.SURGE_TARGET.read_text()
@@ -530,8 +529,7 @@ class FriendConfigTest(unittest.TestCase):
         self.assertEqual(leaves("🤖 AI服务"), {"US-9929-YS", "US-4837-YS", "US-CN2GIA-YS", "REJECT"})
 
         rules = rulesets(friend)
-        self.assertEqual(rules[:4], SYNC.insert_fail_closed_guards(
-            [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET]))
+        self.assertEqual(rules[:2], [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET])
         direct_dns = next(i for i, line in enumerate(rules) if "CN_HTTPDNS_Classical.yaml" in line)
         enc_dns = next(i for i, line in enumerate(rules) if "Encrypted_DNS_Domain.yaml" in line)
         self.assertLess(direct_dns, enc_dns)

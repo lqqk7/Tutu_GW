@@ -32,8 +32,6 @@ AI_PROVIDER = Path("OC_Rules/rule/AI_Classical.yaml")
 AD5X_PROVIDER = Path("OC_Rules/rule/AD5X_Classical.yaml")
 CN_HTTPDNS_PROVIDER = Path("OC_Rules/rule/CN_HTTPDNS_Classical.yaml")
 AI_RULES = Path("OC_Rules/source/AI.list")
-NTP_CLASH = "AND,((NETWORK,UDP),(DST-PORT,123))"
-NTP_SURGE = "AND,((PROTOCOL,UDP),(DEST-PORT,123))"
 POLYMARKET_RULES = Path("OC_Rules/source/Polymarket.list")
 POLYMARKET_PROVIDER = Path("OC_Rules/rule/Polymarket_Classical.yaml")
 POLYMARKET_GROUP = "Polymarket 国际站"
@@ -54,8 +52,6 @@ FRIEND_MANUAL_GROUP = f"custom_proxy_group=🚀 手动选择`select`{FRIEND_MANU
 # Its converter preserves these literal rules, including the complete AND.
 IPV6_BLOCK_RULESET = "ruleset=REJECT,[]IP-CIDR6,::/0,no-resolve"
 QUIC_BLOCK_RULESET = "ruleset=REJECT,[]AND,((NETWORK,UDP),(DST-PORT,443))"
-# Only NTP would otherwise bypass the AI provider via the early CN IPv6 rule.
-CN_IPV6_NTP_RULESET = "ruleset=🤖 AI服务,[]AND,((NETWORK,UDP),(DST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))"
 # Mainland IPv6 stays direct: cellular WeChat CDN uploads use IPv6 and break under the blanket block.
 CN_IPV6_DIRECT_RULESET = "ruleset=🎯 全球直连,[]AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))"
 
@@ -114,6 +110,21 @@ CN_HTTPDNS_RULES = [
     "DOMAIN,dns.alidns.com",
     "DOMAIN,doh.pub",
 ]
+
+def ai_dns_hosts() -> list[str]:
+    """Keep resolver overrides separate from the broader legacy routing list."""
+    hosts = []
+    for line in AI_RULES.read_text(encoding="utf-8").splitlines():
+        if not line.endswith(" # ai-dns"):
+            continue
+        match = re.fullmatch(r"(DOMAIN|DOMAIN-SUFFIX),([a-z0-9-]+(?:\.[a-z0-9-]+)+) # ai-dns", line)
+        if not match:
+            raise ValueError("Only literal domains and suffixes may be marked for AI DNS")
+        hosts.append(("+." if match[1] == "DOMAIN-SUFFIX" else "") + match[2])
+    if not hosts or len(hosts) != len(set(hosts)):
+        raise ValueError("AI DNS scope must be nonempty and unique")
+    return hosts
+
 
 BASE_CONFIG_TEXT = """\
 mixed-port: 7893
@@ -178,11 +189,12 @@ dns:
   proxy-server-nameserver:
     - tls://1.1.1.1:853
     - tls://8.8.8.8:853
-  nameserver:
+  nameserver: &proxy-dns
     - https://cloudflare-dns.com/dns-query#🚀 手动选择
     - https://dns.google/dns-query#🚀 手动选择
     - https://dns.quad9.net/dns-query#🚀 手动选择
   nameserver-policy:
+""" + "".join(f'    "{host}": *proxy-dns\n' for host in ai_dns_hosts()) + """\
     "geosite:cn":
       - https://dns.alidns.com/dns-query
       - https://doh.pub/dns-query
@@ -274,7 +286,7 @@ def insert_priority_rulesets(lines: list[str]) -> list[str]:
     output = [*lines[:index], QUIC_BLOCK_RULESET, POLYMARKET_RULESET, AI_RULESET, *lines[index:]]
     # IPv6 must be blocked even when its destination belongs to a private range.
     first_rule = next(i for i, line in enumerate(output) if line.startswith("ruleset="))
-    output[first_rule:first_rule] = [CN_IPV6_NTP_RULESET, CN_IPV6_DIRECT_RULESET, IPV6_BLOCK_RULESET]
+    output[first_rule:first_rule] = [CN_IPV6_DIRECT_RULESET, IPV6_BLOCK_RULESET]
     return output
 
 
@@ -336,8 +348,6 @@ def normalize_list_rule(line: str) -> str | None:
     line = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
     if not line or line.startswith("#"):
         return None
-    if line == NTP_CLASH:
-        return line
 
     parts = [part.strip() for part in line.split(",")]
     if parts[0] not in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6"}:
@@ -358,7 +368,7 @@ def write_classical_provider(path: Path, rules: list[str]) -> None:
     path.write_text("\n".join(payload) + "\n", encoding="utf-8")
 
 
-def service_rules(*, surge: bool = False) -> dict[str, list[str]]:
+def service_rules() -> dict[str, list[str]]:
     """Read the same source files for both clients, even on Surge-only runs."""
     ai_rules: list[str] = []
     seen: set[str] = set()
@@ -370,8 +380,6 @@ def service_rules(*, surge: bool = False) -> dict[str, list[str]]:
 
     if not ai_rules:
         raise RuntimeError("No AI rules generated")
-    if surge:
-        ai_rules = [NTP_SURGE if rule == NTP_CLASH else rule for rule in ai_rules]
 
     polymarket_rules = [
         rule for line in POLYMARKET_RULES.read_text(encoding="utf-8").splitlines()
@@ -482,8 +490,6 @@ def validate_surge_list(name: str, data: str, previous: str = "") -> None:
             valid = "/" in value and network.version == (4 if kind == "IP-CIDR" else 6)
         elif kind in ("SRC-PORT", "DEST-PORT"):
             valid = value.isdecimal() and 1 <= int(value) <= 65535
-        elif kind == "AND":
-            valid = name == "AI" and line == NTP_SURGE
         else:
             valid = line == "HOSTNAME-TYPE,SIMPLE" and name == "private"
         if not valid:
@@ -503,7 +509,7 @@ def surge_attribution(name: str) -> str:
 def publish_surge_rules() -> None:
     """Generate a public, policy-free snapshot. No subscription inputs here."""
     lists = download_surge_lists()
-    lists.update({name: "\n".join(rules) + "\n" for name, rules in service_rules(surge=True).items()})
+    lists.update({name: "\n".join(rules) + "\n" for name, rules in service_rules().items()})
     profile = build_surge_config()
     names = re.findall(r"(?m)^RULE-SET,https://[^,\n]+/([^/,]+)\.list,", profile)
     if sorted(names) != sorted(lists):
@@ -542,6 +548,12 @@ def build_surge_config(ssids: tuple[str, ...] = (), policy_path: str = "", *, lo
     # Credentials and home SSIDs belong only in the user's private copy.
     source = ("Keep TutuGW/ beside this profile." if local else
               "Remote rule sets refresh every 8 hours. Add a private Surge policy URL to both node groups.")
+    # Match core names without a lookup, even on a device's first start before
+    # external resources load. Send the hostname to the proxy for resolution.
+    ai_domains = "\n".join(
+        f"DOMAIN-SUFFIX,{host[2:]},🤖 AI服务" if host.startswith("+.") else f"DOMAIN,{host},🤖 AI服务"
+        for host in ai_dns_hosts()
+    )
     profile = f"""\
 # Tutu_GW · Surge Mac 6.13+ / iOS 6.1+
 # {source}
@@ -566,13 +578,20 @@ use-local-host-item-for-proxy = false
 """ + "\n".join(groups) + """
 
 [Rule]
-AND,((PROTOCOL,UDP),(DEST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🤖 AI服务
 AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连
 IP-CIDR6,::/0,REJECT,no-resolve
-RULE-SET,TutuGW/private.list,🎯 全球直连
+RULE-SET,TutuGW/private.list,🎯 全球直连,no-resolve
 RULE-SET,TutuGW/private-ip.list,🎯 全球直连,no-resolve
 AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT
 RULE-SET,Polymarket,Polymarket 国际站
+# AI-only DNS: no local address lookup before the proxy receives the hostname.
+""" + ai_domains + """
+# Surge iOS ignores process rules. Never match general browsers or runtimes.
+PROCESS-NAME,/Applications/ChatGPT.app/,🤖 AI服务
+PROCESS-NAME,/Applications/Claude.app/,🤖 AI服务
+PROCESS-NAME,/Applications/Cursor.app/,🤖 AI服务
+PROCESS-NAME,claude,🤖 AI服务
+PROCESS-NAME,codex,🤖 AI服务
 RULE-SET,AI,🤖 AI服务,no-resolve
 RULE-SET,TutuGW/Custom_Direct.list,🎯 全球直连,no-resolve
 RULE-SET,TutuGW/Custom_Proxy.list,🚀 手动选择,no-resolve
@@ -600,7 +619,7 @@ DEST-PORT,444-65535,🔀 非标端口
 FINAL,🐟 漏网之鱼
 """
     if local:
-        for label, rules in service_rules(surge=True).items():
+        for label, rules in service_rules().items():
             profile += f"\n[Ruleset {label}]\n" + "\n".join(rules) + "\n"
         return profile
 
@@ -680,7 +699,6 @@ def validate_friend_generated(text: str) -> None:
     required = [
         "[custom]",
         CLIENT_BASE_LINE,
-        CN_IPV6_NTP_RULESET,
         CN_IPV6_DIRECT_RULESET,
         IPV6_BLOCK_RULESET,
         QUIC_BLOCK_RULESET,
@@ -729,7 +747,6 @@ def validate_generated(text: str, replacements: list[tuple[str, str]] = []) -> N
         AI_RULESET,
         POLYMARKET_PROXY_GROUP,
         MANUAL_GROUP,
-        CN_IPV6_NTP_RULESET,
         IPV6_BLOCK_RULESET,
         QUIC_BLOCK_RULESET,
         "ruleset=🤖 AI服务,clash-classic:",
