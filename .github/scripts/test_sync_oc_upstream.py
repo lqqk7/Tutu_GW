@@ -333,7 +333,7 @@ class SurgeConfigTest(unittest.TestCase):
                 SYNC.build_surge_config((), bad)
 
     def test_rule_order_and_service_sources(self):
-        text = SYNC.build_surge_config()
+        text = SYNC.build_surge_config(local=True)
         ordered = ["AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
                    "IP-CIDR6,::/0,REJECT,no-resolve", "TutuGW/private-ip.list",
                    "AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT", "RULE-SET,Polymarket,",
@@ -343,10 +343,63 @@ class SurgeConfigTest(unittest.TestCase):
                    "DEST-PORT,444-65535,", "FINAL,🐟 漏网之鱼"]
         indices = [text.index(s) for s in ordered]
         self.assertEqual(indices, sorted(indices))
-        for label, provider in (("AI", SYNC.AI_PROVIDER), ("Polymarket", SYNC.POLYMARKET_PROVIDER),
-                                ("AD5X", SYNC.AD5X_PROVIDER), ("CN_HTTPDNS", SYNC.CN_HTTPDNS_PROVIDER)):
+        for label, source in SYNC.service_rules().items():
             inline = text.split(f"[Ruleset {label}]\n")[1].split("\n\n")[0].splitlines()
-            self.assertEqual(inline, [x[4:] for x in (ROOT / provider).read_text().splitlines()[1:]])
+            self.assertEqual(inline, source)
+
+    def test_remote_sets_preserve_order_policy_and_no_resolve(self):
+        remote = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()
+        local = SYNC.build_surge_config(local=True).split("[Rule]\n")[1].split("\n\n")[0].splitlines()
+        self.assertEqual(len(remote), len(local))
+        names = []
+        for old, new in zip(local, remote):
+            if not old.startswith("RULE-SET,"):
+                self.assertEqual(new, old)
+                continue
+            _, ref, tail = old.split(",", 2)
+            name = ref.removeprefix("TutuGW/").removesuffix(".list")
+            names.append(name)
+            self.assertEqual(new, f"RULE-SET,{SYNC.RAW_BASE}/OC_Rules/surge/{name}.list,"
+                                  f"{tail},update-interval=28800")
+        self.assertCountEqual(names, [*SYNC.SURGE_LISTS, *SYNC.service_rules()])
+
+    def test_public_generation_does_not_use_local_secrets_or_stale_providers(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                SYNC, "SURGE_TARGET", Path(tmp) / "template.conf"), patch.object(
+                SYNC, "SURGE_RULE_DIR", Path(tmp) / "lists"), patch.object(
+                SYNC, "fetch_text", return_value="DOMAIN,example.org"), patch.dict(
+                os.environ, SURGE_SUSPEND_SSIDS="NeverPublish", SURGE_POLICY_URL="https://example.org/private"):
+            ai = Path(tmp) / "AI.list"
+            ai.write_text("DOMAIN,new.example\nDOMAIN,new.example\n")
+            with patch.object(SYNC, "AI_RULES", ai):
+                SYNC.publish_surge_rules()
+            profile = SYNC.SURGE_TARGET.read_text()
+            self.assertNotIn("NeverPublish", profile)
+            self.assertNotIn("policy-path=", profile)
+            self.assertNotIn("example.org/private", profile)
+            self.assertEqual((SYNC.SURGE_RULE_DIR / "AI.list").read_text(), "DOMAIN,new.example\n")
+            self.assertEqual(len(list(SYNC.SURGE_RULE_DIR.glob("*.list"))), 23)
+
+    def test_bad_upstream_keeps_last_public_snapshot(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                SYNC, "SURGE_TARGET", Path(tmp) / "template.conf"), patch.object(
+                SYNC, "SURGE_RULE_DIR", Path(tmp) / "lists"), patch.object(
+                SYNC, "fetch_text", return_value="DOMAIN,old.example\n" * 4) as fetch:
+            SYNC.publish_surge_rules()
+            def snapshot():
+                return {p: p.read_bytes() for p in Path(tmp).rglob("*") if p.is_file()}
+            before = snapshot()
+            for invalid in ("", "DOMAIN,only-one.example", "DOMAIN,a.example,REJECT\n" * 4,
+                            "IP-CIDR,192.999.0.0/16\n" * 4, "DOMAIN,https://invalid.example\n" * 4):
+                fetch.side_effect = lambda url: (invalid if url.endswith("/Game_Download_CDN.list")
+                                                 else "DOMAIN,new.example\n" * 4)
+                with self.assertRaises(ValueError):
+                    SYNC.publish_surge_rules()
+                self.assertEqual(before, snapshot())
+            fetch.side_effect = TimeoutError()
+            with self.assertRaises(TimeoutError):
+                SYNC.publish_surge_rules()
+            self.assertEqual(before, snapshot())
 
     def test_external_format_and_invalid_sources(self):
         self.assertEqual(SYNC.surge_list("Custom_Direct", "# comment\nDST-PORT,7844\n"

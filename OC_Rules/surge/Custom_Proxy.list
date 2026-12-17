@@ -1,0 +1,23 @@
+# Converted for Surge by Tutu_GW from Aethersailor/Custom_OpenClash_Rules (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/)
+# Source: https://raw.githubusercontent.com/Aethersailor/Custom_OpenClash_Rules/main/rule/Custom_Proxy.list
+DOMAIN,tailscale.com
+DOMAIN,www.tailscale.com
+DOMAIN,ts.net
+DOMAIN-SUFFIX,ip.sb
+DOMAIN-SUFFIX,ipify.org
+DOMAIN-SUFFIX,services.googleapis.cn
+DOMAIN-SUFFIX,clientservices.googleapis.com
+DOMAIN-SUFFIX,googleapis.cn
+DOMAIN-SUFFIX,xn--ngstr-lra8j.com
+DOMAIN-SUFFIX,mtalk.google.com
+DOMAIN-SUFFIX,gstatic.com
+DOMAIN-SUFFIX,stun.playstation.net
+DOMAIN-SUFFIX,platformio.org
+DOMAIN-SUFFIX,arduino.cc
+DOMAIN-SUFFIX,dmhy.org
+DOMAIN-SUFFIX,cloudsync-prod.s3.us-east-1.amazonaws.com
+DOMAIN-SUFFIX,hoyolab.com
+DOMAIN-SUFFIX,onedrive.live.com
+IP-CIDR,207.241.224.2/32,no-resolve
+DOMAIN-SUFFIX,7pzzv.us
+DOMAIN-SUFFIX,hoyoverse.com

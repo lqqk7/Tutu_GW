@@ -1,0 +1,43 @@
+name: Sync Surge Rules
+
+on:
+  schedule:
+    - cron: '23 20 * * *'  # 每天 04:23 CST
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/sync-oc-upstream.py'
+      - '.github/scripts/test_sync_oc_upstream.py'
+      - '.github/workflows/sync-surge-rules.yml'
+      - 'OC_Rules/source/*.list'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: sync-surge-rules
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - name: Generate and validate all public rule sets
+        run: |
+          python3 -B .github/scripts/sync-oc-upstream.py --surge-rules
+          python3 -B .github/scripts/test_sync_oc_upstream.py SurgeConfigTest
+      - name: Publish one validated snapshot
+        run: |
+          git add -- OC_Rules/Custom_Surge_Client.conf 'OC_Rules/surge/*.list'
+          if git diff --cached --quiet; then
+            echo "Surge rule sets are current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "chore(surge): refresh validated rule sets"
+          git push origin HEAD:main

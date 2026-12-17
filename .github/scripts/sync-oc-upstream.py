@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import sys
@@ -21,6 +22,8 @@ TARGET = Path("OC_Rules/Custom_Clash_Lite.ini")
 BASE_CONFIG = Path("OC_Rules/Custom_Clash_Base.yaml")
 CLIENT_TARGET = Path("OC_Rules/Custom_Clash_Client.ini")
 SURGE_TARGET = Path("OC_Rules/Custom_Surge_Client.conf")
+SURGE_RULE_DIR = Path("OC_Rules/surge")
+SURGE_INTERVAL = 28800
 FRIEND_TARGET = Path("OC_Rules/Custom_Clash_Friend.ini")
 CLIENT_BASE_CONFIG = Path("OC_Rules/Custom_Clash_Client_Base.yaml")
 BASE_LINE = f"clash_rule_base={RAW_BASE}/{BASE_CONFIG}"
@@ -349,7 +352,8 @@ def write_classical_provider(path: Path, rules: list[str]) -> None:
     path.write_text("\n".join(payload) + "\n", encoding="utf-8")
 
 
-def write_custom_providers() -> None:
+def service_rules() -> dict[str, list[str]]:
+    """Read the same source files for both clients, even on Surge-only runs."""
     ai_rules: list[str] = []
     seen: set[str] = set()
     for line in AI_RULES.read_text(encoding="utf-8").splitlines():
@@ -361,16 +365,22 @@ def write_custom_providers() -> None:
     if not ai_rules:
         raise RuntimeError("No AI rules generated")
 
-    write_classical_provider(AI_PROVIDER, ai_rules)
-    write_classical_provider(AD5X_PROVIDER, AD5X_RULES)
-    write_classical_provider(CN_HTTPDNS_PROVIDER, CN_HTTPDNS_RULES)
     polymarket_rules = [
         rule for line in POLYMARKET_RULES.read_text(encoding="utf-8").splitlines()
         if (rule := normalize_list_rule(line))
     ]
     if not polymarket_rules:
         raise RuntimeError("No Polymarket rules generated")
-    write_classical_provider(POLYMARKET_PROVIDER, polymarket_rules)
+    return {"Polymarket": polymarket_rules, "AI": ai_rules, "AD5X": AD5X_RULES,
+            "CN_HTTPDNS": CN_HTTPDNS_RULES}
+
+
+def write_custom_providers() -> None:
+    rules = service_rules()
+    write_classical_provider(AI_PROVIDER, rules["AI"])
+    write_classical_provider(AD5X_PROVIDER, rules["AD5X"])
+    write_classical_provider(CN_HTTPDNS_PROVIDER, rules["CN_HTTPDNS"])
+    write_classical_provider(POLYMARKET_PROVIDER, rules["Polymarket"])
 
 
 def write_base_config() -> None:
@@ -441,7 +451,65 @@ def surge_list(name: str, text: str) -> str:
     return "\n".join(result) + "\n"
 
 
-def build_surge_config(ssids: tuple[str, ...] = (), policy_path: str = "") -> str:
+def download_surge_lists() -> dict[str, str]:
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        return {name: surge_list(name, data) for name, data in
+                zip(SURGE_LISTS, pool.map(fetch_text, SURGE_LISTS.values()))}
+
+
+def validate_surge_list(name: str, data: str, previous: str = "") -> None:
+    """Surge skips malformed entries. Fail the entire publication instead."""
+    lines = data.splitlines()
+    old_count = sum(1 for line in previous.splitlines() if not line.startswith("#"))
+    if not lines or len(lines) * 4 < old_count * 3:
+        raise ValueError(f"Empty rule set or more than 25% loss: {name}")
+    for number, line in enumerate(lines, 1):
+        kind, _, value = line.partition(",")
+        if kind in ("DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD"):
+            valid = re.fullmatch(r"[A-Za-z0-9_.-]+", value)
+        elif kind == "DOMAIN-WILDCARD":
+            valid = re.fullmatch(r"(?:[A-Za-z0-9_.?*-]|\[0-9\])+", value)
+        elif kind in ("IP-CIDR", "IP-CIDR6"):
+            network = ipaddress.ip_network(value.removesuffix(",no-resolve"), strict=False)
+            valid = "/" in value and network.version == (4 if kind == "IP-CIDR" else 6)
+        elif kind in ("SRC-PORT", "DEST-PORT"):
+            valid = value.isdecimal() and 1 <= int(value) <= 65535
+        else:
+            valid = line == "HOSTNAME-TYPE,SIMPLE" and name == "private"
+        if not valid:
+            raise ValueError(f"Invalid Surge rule in {name} at line {number}")
+
+
+def surge_attribution(name: str) -> str:
+    if name not in SURGE_LISTS:
+        return ""
+    url = SURGE_LISTS[name]
+    license_note = ("MetaCubeX/meta-rules-dat (GPL-3.0, see COPYING.MetaCubeX)"
+                    if url.startswith(META_GEO) else
+                    "Aethersailor/Custom_OpenClash_Rules (CC BY-SA 4.0, https://creativecommons.org/licenses/by-sa/4.0/)")
+    return f"# Converted for Surge by Tutu_GW from {license_note}\n# Source: {url}\n"
+
+
+def publish_surge_rules() -> None:
+    """Generate a public, policy-free snapshot. No subscription inputs here."""
+    lists = download_surge_lists()
+    lists.update({name: "\n".join(rules) + "\n" for name, rules in service_rules().items()})
+    profile = build_surge_config()
+    names = re.findall(r"(?m)^RULE-SET,https://[^,\n]+/([^/,]+)\.list,", profile)
+    if sorted(names) != sorted(lists):
+        raise ValueError("Surge rule set references and generated files disagree")
+    for name, data in lists.items():
+        path = SURGE_RULE_DIR / f"{name}.list"
+        validate_surge_list(name, data, path.read_text(encoding="utf-8") if path.exists() else "")
+    # Only after all sources have passed validation. CI publishes one Git commit.
+    SURGE_RULE_DIR.mkdir(parents=True, exist_ok=True)
+    for name, data in lists.items():
+        (SURGE_RULE_DIR / f"{name}.list").write_text(surge_attribution(name) + data, encoding="utf-8")
+    SURGE_TARGET.write_text(profile, encoding="utf-8")
+    print(f"Generated {len(lists)} Surge rule sets and {SURGE_TARGET}")
+
+
+def build_surge_config(ssids: tuple[str, ...] = (), policy_path: str = "", *, local: bool = False) -> str:
     if any(not re.fullmatch(r"[A-Za-z0-9_-]+", ssid) for ssid in ssids):
         raise ValueError("Expected literal Wi-Fi names, without wildcards or delimiters")
     if policy_path and not re.fullmatch(r'https://[^\s,"]+', policy_path):
@@ -462,9 +530,12 @@ def build_surge_config(ssids: tuple[str, ...] = (), policy_path: str = "") -> st
         groups.append(f"{name} = {kind}, {', '.join(choices)}")
 
     # Credentials and home SSIDs belong only in the user's private copy.
+    source = ("Keep TutuGW/ beside this profile." if local else
+              "Remote rule sets refresh every 8 hours. Add a private Surge policy URL to both node groups.")
     profile = f"""\
 # Tutu_GW · Surge Mac 6.13+ / iOS 6.1+
-# Keep TutuGW/ beside this profile. Select a US-RELAY and an HK node once per device.
+# {source}
+# Select a US-RELAY and an HK node once per device.
 [General]
 loglevel = notify
 allow-wifi-access = false
@@ -517,14 +588,17 @@ DEST-PORT,81-442,🔀 非标端口
 DEST-PORT,444-65535,🔀 非标端口
 FINAL,🐟 漏网之鱼
 """
-    for label, path in (("Polymarket", POLYMARKET_PROVIDER), ("AI", AI_PROVIDER),
-                        ("AD5X", AD5X_PROVIDER), ("CN_HTTPDNS", CN_HTTPDNS_PROVIDER)):
-        # These are our own write_classical_provider outputs, not arbitrary YAML.
-        rules = [line.removeprefix("  - ") for line in path.read_text(encoding="utf-8").splitlines()[1:]]
-        if not rules:
-            raise ValueError(f"Empty Surge ruleset: {label}")
-        profile += f"\n[Ruleset {label}]\n" + "\n".join(rules) + "\n"
-    return profile
+    if local:
+        for label, rules in service_rules().items():
+            profile += f"\n[Ruleset {label}]\n" + "\n".join(rules) + "\n"
+        return profile
+
+    def remote_rule(match: re.Match) -> str:
+        name = match[1].removeprefix("TutuGW/").removesuffix(".list")
+        return (f"RULE-SET,{RAW_BASE}/{SURGE_RULE_DIR}/{name}.list,{match[2]},"
+                f"update-interval={SURGE_INTERVAL}")
+
+    return re.sub(r"(?m)^RULE-SET,([^,\n]+),(.+)$", remote_rule, profile)
 
 
 def write_surge_bundle(directory: Path) -> None:
@@ -542,10 +616,8 @@ def write_surge_bundle(directory: Path) -> None:
     policy_url = os.environ.get("SURGE_POLICY_URL", "")
     if (ssids or policy_url) and directory.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
         raise ValueError("Please keep private Surge profiles outside the repository")
-    profile = build_surge_config(ssids, policy_url)
-    with ThreadPoolExecutor(max_workers=5) as pool:
-        lists = dict(zip(SURGE_LISTS, pool.map(fetch_text, SURGE_LISTS.values())))
-    converted = {name: surge_list(name, data) for name, data in lists.items()}
+    profile = build_surge_config(ssids, policy_url, local=True)
+    converted = download_surge_lists()
     directory.mkdir(mode=0o700)
     (directory / "TutuGW").mkdir()
     for name, data in converted.items():
@@ -685,11 +757,14 @@ def validate_generated(text: str, replacements: list[tuple[str, str]] = []) -> N
 
 
 def main() -> int:
+    if sys.argv[1:] == ["--surge-rules"]:
+        publish_surge_rules()
+        return 0
     if len(sys.argv) == 3 and sys.argv[1] == "--surge-dir":
         write_surge_bundle(Path(sys.argv[2]))
         return 0
     if len(sys.argv) != 1:
-        raise ValueError("Expected no arguments or --surge-dir NEW_DIRECTORY")
+        raise ValueError("Expected no arguments, --surge-rules or --surge-dir NEW_DIRECTORY")
     upstream = fetch_text(UPSTREAM_URL)
     lines = [line.rstrip() for line in upstream.replace("\r\n", "\n").splitlines()]
     lines = insert_base_config(lines)
