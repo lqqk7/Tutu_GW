@@ -32,6 +32,8 @@ AI_PROVIDER = Path("OC_Rules/rule/AI_Classical.yaml")
 AD5X_PROVIDER = Path("OC_Rules/rule/AD5X_Classical.yaml")
 CN_HTTPDNS_PROVIDER = Path("OC_Rules/rule/CN_HTTPDNS_Classical.yaml")
 AI_RULES = Path("OC_Rules/source/AI.list")
+NTP_CLASH = "AND,((NETWORK,UDP),(DST-PORT,123))"
+NTP_SURGE = "AND,((PROTOCOL,UDP),(DEST-PORT,123))"
 POLYMARKET_RULES = Path("OC_Rules/source/Polymarket.list")
 POLYMARKET_PROVIDER = Path("OC_Rules/rule/Polymarket_Classical.yaml")
 POLYMARKET_GROUP = "Polymarket 国际站"
@@ -332,6 +334,8 @@ def normalize_list_rule(line: str) -> str | None:
     line = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
     if not line or line.startswith("#"):
         return None
+    if line == NTP_CLASH:
+        return line
 
     parts = [part.strip() for part in line.split(",")]
     if parts[0] not in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6"}:
@@ -352,7 +356,7 @@ def write_classical_provider(path: Path, rules: list[str]) -> None:
     path.write_text("\n".join(payload) + "\n", encoding="utf-8")
 
 
-def service_rules() -> dict[str, list[str]]:
+def service_rules(*, surge: bool = False) -> dict[str, list[str]]:
     """Read the same source files for both clients, even on Surge-only runs."""
     ai_rules: list[str] = []
     seen: set[str] = set()
@@ -364,6 +368,8 @@ def service_rules() -> dict[str, list[str]]:
 
     if not ai_rules:
         raise RuntimeError("No AI rules generated")
+    if surge:
+        ai_rules = [NTP_SURGE if rule == NTP_CLASH else rule for rule in ai_rules]
 
     polymarket_rules = [
         rule for line in POLYMARKET_RULES.read_text(encoding="utf-8").splitlines()
@@ -474,6 +480,8 @@ def validate_surge_list(name: str, data: str, previous: str = "") -> None:
             valid = "/" in value and network.version == (4 if kind == "IP-CIDR" else 6)
         elif kind in ("SRC-PORT", "DEST-PORT"):
             valid = value.isdecimal() and 1 <= int(value) <= 65535
+        elif kind == "AND":
+            valid = name == "AI" and line == NTP_SURGE
         else:
             valid = line == "HOSTNAME-TYPE,SIMPLE" and name == "private"
         if not valid:
@@ -493,7 +501,7 @@ def surge_attribution(name: str) -> str:
 def publish_surge_rules() -> None:
     """Generate a public, policy-free snapshot. No subscription inputs here."""
     lists = download_surge_lists()
-    lists.update({name: "\n".join(rules) + "\n" for name, rules in service_rules().items()})
+    lists.update({name: "\n".join(rules) + "\n" for name, rules in service_rules(surge=True).items()})
     profile = build_surge_config()
     names = re.findall(r"(?m)^RULE-SET,https://[^,\n]+/([^/,]+)\.list,", profile)
     if sorted(names) != sorted(lists):
@@ -589,7 +597,7 @@ DEST-PORT,444-65535,🔀 非标端口
 FINAL,🐟 漏网之鱼
 """
     if local:
-        for label, rules in service_rules().items():
+        for label, rules in service_rules(surge=True).items():
             profile += f"\n[Ruleset {label}]\n" + "\n".join(rules) + "\n"
         return profile
 

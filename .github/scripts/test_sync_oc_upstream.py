@@ -197,6 +197,32 @@ class NodeFilterTest(unittest.TestCase):
 
 
 class AIProviderTest(unittest.TestCase):
+    def test_ai_dependencies_and_location_checks_are_scoped(self):
+        rules = SYNC.service_rules()["AI"]
+
+        def matches(host):
+            for rule in rules:
+                kind, value = rule.split(",", 1)
+                if kind == "DOMAIN" and host == value:
+                    return True
+                if kind == "DOMAIN-SUFFIX" and (host == value or host.endswith("." + value)):
+                    return True
+                if kind == "DOMAIN-KEYWORD" and value in host:
+                    return True
+            return False
+
+        for host in ("api.anthropic.com", "js.hcaptcha.com", "maps.googleapis.com", "withpersona.com",
+                     "rum.browser-intake-datadoghq.com", "browser-intake-us3-datadoghq.com",
+                     "o123.ingest.us.sentry.io", "api.siftscience.com", "humb.apple.com",
+                     "ip.net.coffee", "2026.ip138.com", "my.ip.cn", "ip.taobao.com", "api.ipify.org",
+                     "worldtimeapi.org", "stun.l.google.com", "stun.cloudflare.com",
+                     "time.apple.com", "time.windows.com",
+                     "ntp.aliyun.com", "cn.pool.ntp.org", "time.cloudflare.com"):
+            self.assertTrue(matches(host), host)
+        for host in ("www.apple.com", "www.taobao.com", "www.baidu.com", "polymarket.com",
+                     "stun.qq.com", "ip.taobao.com.example.org", "sentry.ppy.sh", "ntp.lan"):
+            self.assertFalse(matches(host), host)
+
     def test_provider_preserves_source_rules_and_no_resolve(self):
         source = list(dict.fromkeys(rule for line in (ROOT / SYNC.AI_RULES).read_text().splitlines()
                                    if (rule := SYNC.normalize_list_rule(line))))
@@ -343,9 +369,22 @@ class SurgeConfigTest(unittest.TestCase):
                    "DEST-PORT,444-65535,", "FINAL,🐟 漏网之鱼"]
         indices = [text.index(s) for s in ordered]
         self.assertEqual(indices, sorted(indices))
-        for label, source in SYNC.service_rules().items():
+        for label, source in SYNC.service_rules(surge=True).items():
             inline = text.split(f"[Ruleset {label}]\n")[1].split("\n\n")[0].splitlines()
             self.assertEqual(inline, source)
+
+    def test_external_ntp_is_udp_only_in_both_rule_formats(self):
+        clash = SYNC.service_rules()["AI"]
+        surge = SYNC.service_rules(surge=True)["AI"]
+        self.assertEqual(clash.count("AND,((NETWORK,UDP),(DST-PORT,123))"), 1)
+        self.assertEqual(surge.count("AND,((PROTOCOL,UDP),(DEST-PORT,123))"), 1)
+        self.assertEqual(surge, [SYNC.NTP_SURGE if r == SYNC.NTP_CLASH else r for r in clash])
+        self.assertEqual(surge, (ROOT / SYNC.SURGE_RULE_DIR / "AI.list").read_text().splitlines())
+        SYNC.validate_surge_list("AI", "\n".join(surge))
+        for name, rule in (("AI", SYNC.NTP_CLASH), ("AI", SYNC.NTP_SURGE.replace("UDP", "TCP")),
+                           ("private", SYNC.NTP_SURGE), ("AI", SYNC.NTP_SURGE + ",DIRECT")):
+            with self.assertRaises(ValueError):
+                SYNC.validate_surge_list(name, rule)
 
     def test_remote_sets_preserve_order_policy_and_no_resolve(self):
         remote = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()
