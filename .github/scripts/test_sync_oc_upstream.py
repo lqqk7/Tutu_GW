@@ -152,7 +152,8 @@ class NodeFilterTest(unittest.TestCase):
         anchor = "ruleset=🎯 全球直连,[]GEOIP,private,no-resolve"
         general = "ruleset=🚀 手动选择,[]GEOSITE,gfw"
         result = SYNC.insert_priority_rulesets([anchor, general])
-        self.assertEqual(result, [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET, anchor, SYNC.QUIC_BLOCK_RULESET,
+        self.assertEqual(result, [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET,
+                                  SYNC.IPV6_BLOCK_RULESET, anchor, SYNC.QUIC_BLOCK_RULESET,
                                   SYNC.POLYMARKET_RULESET, SYNC.AI_RULESET, general])
         with self.assertRaises(RuntimeError):
             SYNC.insert_priority_rulesets([general])
@@ -160,7 +161,8 @@ class NodeFilterTest(unittest.TestCase):
             SYNC.insert_priority_rulesets([anchor, anchor])
         for path in (SYNC.TARGET, SYNC.CLIENT_TARGET):
             rules = rulesets((ROOT / path).read_text())
-            self.assertEqual(rules[:2], [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET])
+            self.assertEqual(rules[:4], SYNC.insert_fail_closed_guards(
+                [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET]))
             self.assertLess(rules.index(anchor), rules.index(SYNC.QUIC_BLOCK_RULESET))
             self.assertLess(rules.index(SYNC.QUIC_BLOCK_RULESET), rules.index(SYNC.POLYMARKET_RULESET))
             self.assertLess(rules.index(SYNC.POLYMARKET_RULESET), rules.index(SYNC.AI_RULESET))
@@ -360,7 +362,8 @@ class SurgeConfigTest(unittest.TestCase):
 
     def test_rule_order_and_service_sources(self):
         text = SYNC.build_surge_config(local=True)
-        ordered = ["AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
+        ordered = ["AND,((PROTOCOL,UDP),(DEST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🤖 AI服务",
+                   "AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
                    "IP-CIDR6,::/0,REJECT,no-resolve", "TutuGW/private-ip.list",
                    "AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT", "RULE-SET,Polymarket,",
                    "RULE-SET,AI,", "TutuGW/Custom_Direct.list", "RULE-SET,CN_HTTPDNS,",
@@ -374,6 +377,9 @@ class SurgeConfigTest(unittest.TestCase):
             self.assertEqual(inline, source)
 
     def test_external_ntp_is_udp_only_in_both_rule_formats(self):
+        self.assertEqual(SYNC.CN_IPV6_NTP_RULESET,
+                         "ruleset=🤖 AI服务,[]AND,((NETWORK,UDP),(DST-PORT,123),"
+                         "(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))")
         clash = SYNC.service_rules()["AI"]
         surge = SYNC.service_rules(surge=True)["AI"]
         self.assertEqual(clash.count("AND,((NETWORK,UDP),(DST-PORT,123))"), 1)
@@ -524,7 +530,8 @@ class FriendConfigTest(unittest.TestCase):
         self.assertEqual(leaves("🤖 AI服务"), {"US-9929-YS", "US-4837-YS", "US-CN2GIA-YS", "REJECT"})
 
         rules = rulesets(friend)
-        self.assertEqual(rules[:2], [SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET])
+        self.assertEqual(rules[:4], SYNC.insert_fail_closed_guards(
+            [SYNC.CN_IPV6_NTP_RULESET, SYNC.CN_IPV6_DIRECT_RULESET, SYNC.IPV6_BLOCK_RULESET]))
         direct_dns = next(i for i, line in enumerate(rules) if "CN_HTTPDNS_Classical.yaml" in line)
         enc_dns = next(i for i, line in enumerate(rules) if "Encrypted_DNS_Domain.yaml" in line)
         self.assertLess(direct_dns, enc_dns)

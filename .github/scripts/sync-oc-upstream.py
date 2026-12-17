@@ -54,6 +54,8 @@ FRIEND_MANUAL_GROUP = f"custom_proxy_group=🚀 手动选择`select`{FRIEND_MANU
 # Its converter preserves these literal rules, including the complete AND.
 IPV6_BLOCK_RULESET = "ruleset=REJECT,[]IP-CIDR6,::/0,no-resolve"
 QUIC_BLOCK_RULESET = "ruleset=REJECT,[]AND,((NETWORK,UDP),(DST-PORT,443))"
+# Only NTP would otherwise bypass the AI provider via the early CN IPv6 rule.
+CN_IPV6_NTP_RULESET = "ruleset=🤖 AI服务,[]AND,((NETWORK,UDP),(DST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))"
 # Mainland IPv6 stays direct: cellular WeChat CDN uploads use IPv6 and break under the blanket block.
 CN_IPV6_DIRECT_RULESET = "ruleset=🎯 全球直连,[]AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve))"
 
@@ -272,7 +274,7 @@ def insert_priority_rulesets(lines: list[str]) -> list[str]:
     output = [*lines[:index], QUIC_BLOCK_RULESET, POLYMARKET_RULESET, AI_RULESET, *lines[index:]]
     # IPv6 must be blocked even when its destination belongs to a private range.
     first_rule = next(i for i, line in enumerate(output) if line.startswith("ruleset="))
-    output[first_rule:first_rule] = [CN_IPV6_DIRECT_RULESET, IPV6_BLOCK_RULESET]
+    output[first_rule:first_rule] = [CN_IPV6_NTP_RULESET, CN_IPV6_DIRECT_RULESET, IPV6_BLOCK_RULESET]
     return output
 
 
@@ -564,6 +566,7 @@ use-local-host-item-for-proxy = false
 """ + "\n".join(groups) + """
 
 [Rule]
+AND,((PROTOCOL,UDP),(DEST-PORT,123),(IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🤖 AI服务
 AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连
 IP-CIDR6,::/0,REJECT,no-resolve
 RULE-SET,TutuGW/private.list,🎯 全球直连
@@ -677,6 +680,7 @@ def validate_friend_generated(text: str) -> None:
     required = [
         "[custom]",
         CLIENT_BASE_LINE,
+        CN_IPV6_NTP_RULESET,
         CN_IPV6_DIRECT_RULESET,
         IPV6_BLOCK_RULESET,
         QUIC_BLOCK_RULESET,
@@ -725,6 +729,7 @@ def validate_generated(text: str, replacements: list[tuple[str, str]] = []) -> N
         AI_RULESET,
         POLYMARKET_PROXY_GROUP,
         MANUAL_GROUP,
+        CN_IPV6_NTP_RULESET,
         IPV6_BLOCK_RULESET,
         QUIC_BLOCK_RULESET,
         "ruleset=🤖 AI服务,clash-classic:",
