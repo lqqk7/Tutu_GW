@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 import importlib.util
+import os
 import re
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -297,6 +300,90 @@ class ClientConfigTest(unittest.TestCase):
         self.assertIn("  ipv6: false\n", client_dns)
         self.assertIn("  respect-rules: true\n", client_dns)
         self.assertIn("  enhanced-mode: fake-ip\n", client_dns)
+
+
+class SurgeConfigTest(unittest.TestCase):
+    def test_template_is_private_data_free_and_uses_shared_policy_groups(self):
+        template = (ROOT / SYNC.SURGE_TARGET).read_text()
+        self.assertEqual(template, SYNC.build_surge_config())
+        self.assertNotIn("policy-path=", template)
+        self.assertNotIn("username=", template)
+        self.assertNotRegex(template, r"(?m)^SSID:")
+        for name, group in ini_groups((ROOT / SYNC.CLIENT_TARGET).read_text()).items():
+            members = [m[2:] for m in group["members"] if m.startswith("[]")]
+            self.assertIn(f"{name} = select, {', '.join(members)}\n", template)
+
+    def test_only_named_networks_suspend_and_missing_nodes_reject(self):
+        url = "https://example.org/sub?target=Surge"
+        text = SYNC.build_surge_config(("Home_WLAN", "Home_MLO"), url)
+        self.assertEqual(re.findall(r"(?m)^SSID:(.+) suspend=true$", text), ["Home_WLAN", "Home_MLO"])
+        self.assertIn("auto-suspend = false", text)
+        self.assertIn("include-all-networks = false", text)
+        self.assertIn("udp-policy-not-supported-behaviour = REJECT", text)
+        self.assertEqual(text.count("policy-path="), 2)
+        for group, pattern in (("🚀 手动选择", SYNC.MANUAL_NODE_FILTER),
+                               (SYNC.POLYMARKET_GROUP, SYNC.POLYMARKET_NODE_FILTER)):
+            self.assertIn(f"{group} = select, REJECT, policy-path={url}, update-interval=3600, "
+                          f"policy-regex-filter={pattern}\n", text)
+        for bad in ("Home*", "Home?", "Home\nSSID:Another", ""):
+            with self.assertRaises(ValueError):
+                SYNC.build_surge_config((bad,), url)
+        for bad in ("http://example.org", "https://example.org, DIRECT", "https://example.org\n[Rule]"):
+            with self.assertRaises(ValueError):
+                SYNC.build_surge_config((), bad)
+
+    def test_rule_order_and_service_sources(self):
+        text = SYNC.build_surge_config()
+        ordered = ["AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连",
+                   "IP-CIDR6,::/0,REJECT,no-resolve", "TutuGW/private-ip.list",
+                   "AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT", "RULE-SET,Polymarket,",
+                   "RULE-SET,AI,", "TutuGW/Custom_Direct.list", "RULE-SET,CN_HTTPDNS,",
+                   "TutuGW/Encrypted_DNS.list", "TutuGW/gfw.list", "TutuGW/cn.list",
+                   "GEOIP,CN,🎯 全球直连,no-resolve", "DEST-PORT,1-79,", "DEST-PORT,81-442,",
+                   "DEST-PORT,444-65535,", "FINAL,🐟 漏网之鱼"]
+        indices = [text.index(s) for s in ordered]
+        self.assertEqual(indices, sorted(indices))
+        for label, provider in (("AI", SYNC.AI_PROVIDER), ("Polymarket", SYNC.POLYMARKET_PROVIDER),
+                                ("AD5X", SYNC.AD5X_PROVIDER), ("CN_HTTPDNS", SYNC.CN_HTTPDNS_PROVIDER)):
+            inline = text.split(f"[Ruleset {label}]\n")[1].split("\n\n")[0].splitlines()
+            self.assertEqual(inline, [x[4:] for x in (ROOT / provider).read_text().splitlines()[1:]])
+
+    def test_external_format_and_invalid_sources(self):
+        self.assertEqual(SYNC.surge_list("Custom_Direct", "# comment\nDST-PORT,7844\n"
+                                        "DOMAIN-KEYWORD,ignore\nIP-CIDR,2001:db8::/32,no-resolve"),
+                         "DEST-PORT,7844\nIP-CIDR6,2001:db8::/32,no-resolve\n")
+        for invalid in ("# empty", "DOMAIN-REGEX,^new$", "<html>error</html>", "DOMAIN,"):
+            with self.assertRaises(ValueError):
+                SYNC.surge_list("example", invalid)
+
+    def test_regex_conversion_preserves_numeric_download_hosts(self):
+        text = SYNC.surge_list("category-games@cn",
+                               r"DOMAIN-REGEX,^cdn\d-epicgames-\d+\.file\.myqcloud\.com$")
+        self.assertIn("DOMAIN-WILDCARD,cdn[0-9]-epicgames-[0-9][0-9].file.myqcloud.com\n", text)
+        self.assertNotIn("*", text)
+        self.assertNotIn("DOMAIN-REGEX", text)
+        self.assertEqual(SYNC.surge_list("google", "DOMAIN-SUFFIX,googlevideo.com\n"
+                                         r"DOMAIN-REGEX,^r+[0-9]+\.googlevideo\.com$"),
+                         "DOMAIN-SUFFIX,googlevideo.com\n")
+
+    def test_bundle_includes_all_local_files_and_refuses_overwrite(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                SYNC, "fetch_text", return_value="DOMAIN,example.org"), patch.dict(
+                os.environ, SURGE_SUSPEND_SSIDS="Test_WLAN,Test_MLO",
+                SURGE_POLICY_URL="https://example.org/sub"):
+            directory = Path(tmp) / "Surge"
+            SYNC.write_surge_bundle(directory)
+            profile = directory / SYNC.SURGE_TARGET.name
+            self.assertEqual(profile.stat().st_mode & 0o777, 0o600)
+            text = profile.read_text()
+            refs = re.findall(r"^RULE-SET,(TutuGW/[^,]+),", text, re.M)
+            self.assertCountEqual(refs, [f"TutuGW/{name}.list" for name in SYNC.SURGE_LISTS])
+            for filename in refs:
+                self.assertTrue((directory / filename).is_file())
+            with self.assertRaises(FileExistsError):
+                SYNC.write_surge_bundle(directory)
+            with self.assertRaises(ValueError):
+                SYNC.write_surge_bundle(ROOT / "private-bundle")
 
 
 class FriendConfigTest(unittest.TestCase):

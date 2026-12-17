@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 
@@ -19,6 +20,7 @@ RAW_BASE = os.environ.get(
 TARGET = Path("OC_Rules/Custom_Clash_Lite.ini")
 BASE_CONFIG = Path("OC_Rules/Custom_Clash_Base.yaml")
 CLIENT_TARGET = Path("OC_Rules/Custom_Clash_Client.ini")
+SURGE_TARGET = Path("OC_Rules/Custom_Surge_Client.conf")
 FRIEND_TARGET = Path("OC_Rules/Custom_Clash_Friend.ini")
 CLIENT_BASE_CONFIG = Path("OC_Rules/Custom_Clash_Client_Base.yaml")
 BASE_LINE = f"clash_rule_base={RAW_BASE}/{BASE_CONFIG}"
@@ -377,6 +379,182 @@ def write_base_config() -> None:
     CLIENT_BASE_CONFIG.write_text(CLIENT_BASE_CONFIG_TEXT, encoding="utf-8")
 
 
+# Surge cannot read Mihomo MRS/YAML. Keep the large lists outside the profile
+# so the iOS extension can index them compactly, including on the first launch.
+META_GEO = "https://raw.githubusercontent.com/MetaCubeX/meta-rules-dat/meta/geo"
+SAILOR = "https://raw.githubusercontent.com/Aethersailor/Custom_OpenClash_Rules/main/rule"
+SURGE_LISTS = {
+    **{name: f"{META_GEO}/geosite/classical/{name}.list" for name in (
+        "private", "category-games@cn", "category-public-tracker", "github",
+        "category-speedtest", "apple", "steam", "microsoft", "googlefcm",
+        "google", "gfw", "category-games", "cn",
+    )},
+    **{f"{name}-ip": f"{META_GEO}/geoip/classical/{name}.list" for name in ("google", "private")},
+    **{name: f"{SAILOR}/{name}.list" for name in (
+        "Custom_Direct", "Custom_Proxy", "Encrypted_DNS", "Game_Download_CDN",
+    )},
+}
+
+
+def surge_list(name: str, text: str) -> str:
+    """Convert classical rules, rejecting changes of format instead of losing a rule."""
+    result = []
+    for line in text.splitlines():
+        line = line.strip()
+        if not line or line.startswith(("#", ";", "//")):
+            continue
+        kind, _, value = line.partition(",")
+        if kind == "DOMAIN-REGEX":
+            # Surge has no DOMAIN-REGEX. Some patterns are covered by suffixes.
+            if name == "private" and value == "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$":
+                result.append("HOSTNAME-TYPE,SIMPLE")
+            elif any(value.endswith(suffix.replace(".", r"\.") + "$") and
+                     f"DOMAIN-SUFFIX,{suffix}" in text.splitlines()
+                     for suffix in ("ooklaserver.net", "googlevideo.com", "xn--ngstr-lra8j.com")):
+                continue
+            elif value == r"^.+-mihayo\.akamaized\.net$":
+                result.append("DOMAIN-WILDCARD,?*-mihayo.akamaized.net")
+            elif value == r"^epicgames-download\d\.akamaized\.net$":
+                result.append("DOMAIN-WILDCARD,epicgames-download[0-9].akamaized.net")
+            elif value in (r"^cdn\d-epicgames-\d+\.file\.myqcloud\.com$",
+                            r"^epicgames-download\d-\d+\.file\.myqcloud\.com$"):
+                prefix = value[1:].split(r"\d+")[0].replace(r"\d", "[0-9]")
+                # One label is at most 63 characters. '*' would also accept other domains.
+                for digits in range(1, 64 - len(prefix.replace("[0-9]", "0"))):
+                    result.append(f"DOMAIN-WILDCARD,{prefix}{'[0-9]' * digits}.file.myqcloud.com")
+            else:
+                raise ValueError(f"Unsupported regular expression in {name}: {value}")
+            continue
+        if name == "Custom_Direct" and kind == "DOMAIN-KEYWORD":
+            # The Clash client's Domain + Classical_IP providers omit keywords.
+            continue
+        if kind == "DST-PORT":
+            kind = "DEST-PORT"
+        if kind == "IP-CIDR" and ":" in value:
+            kind = "IP-CIDR6"
+        if kind not in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR",
+                        "IP-CIDR6", "DEST-PORT", "SRC-PORT"} or not value:
+            raise ValueError(f"Unsupported rule in {name}: {line}")
+        result.append(f"{kind},{value}")
+    if not result:
+        raise ValueError(f"Empty Surge rule list: {name}")
+    return "\n".join(result) + "\n"
+
+
+def build_surge_config(ssids: tuple[str, ...] = (), policy_path: str = "") -> str:
+    if any(not re.fullmatch(r"[A-Za-z0-9_-]+", ssid) for ssid in ssids):
+        raise ValueError("Expected literal Wi-Fi names, without wildcards or delimiters")
+    if policy_path and not re.fullmatch(r'https://[^\s,"]+', policy_path):
+        raise ValueError("Expected an HTTPS Surge policy URL")
+    networks = "\n".join(f"SSID:{ssid} suspend=true" for ssid in ssids)
+    groups = []
+    for definition in CUSTOM_PROXY_GROUPS:
+        name, kind, *members = definition.removeprefix("custom_proxy_group=").split("`")
+        if members[0] in (MANUAL_NODE_FILTER, POLYMARKET_NODE_FILTER):
+            # An empty Surge group defaults to DIRECT. Keep an explicit REJECT
+            # even if the subscription fails or no node matches after a refresh.
+            choices = ["REJECT"]
+            if policy_path:
+                choices.extend([f"policy-path={policy_path}", "update-interval=3600",
+                                f"policy-regex-filter={members[0]}"])
+        else:
+            choices = [m.removeprefix("[]") for m in members]
+        groups.append(f"{name} = {kind}, {', '.join(choices)}")
+
+    # Credentials and home SSIDs belong only in the user's private copy.
+    profile = f"""\
+# Tutu_GW · Surge Mac 6.13+ / iOS 6.1+
+# Keep TutuGW/ beside this profile. Select a US-RELAY and an HK node once per device.
+[General]
+loglevel = notify
+allow-wifi-access = false
+allow-hotspot-access = false
+auto-suspend = false
+include-all-networks = false
+udp-policy-not-supported-behaviour = REJECT
+ipv6 = false
+ipv6-vif = auto
+dns-server = system
+encrypted-dns-server = https://dns.alidns.com/dns-query, https://doh.pub/dns-query
+use-local-host-item-for-proxy = false
+
+[SSID Setting]
+{networks or "# SSID:HomeWiFi suspend=true"}
+
+[Proxy Group]
+""" + "\n".join(groups) + """
+
+[Rule]
+AND,((IP-CIDR6,::/0,no-resolve),(GEOIP,CN,no-resolve)),🎯 全球直连
+IP-CIDR6,::/0,REJECT,no-resolve
+RULE-SET,TutuGW/private.list,🎯 全球直连
+RULE-SET,TutuGW/private-ip.list,🎯 全球直连,no-resolve
+AND,((PROTOCOL,UDP),(DEST-PORT,443)),REJECT
+RULE-SET,Polymarket,Polymarket 国际站
+RULE-SET,AI,🤖 AI服务,no-resolve
+RULE-SET,TutuGW/Custom_Direct.list,🎯 全球直连,no-resolve
+RULE-SET,TutuGW/Custom_Proxy.list,🚀 手动选择,no-resolve
+RULE-SET,AD5X,🖨️ AD5X切片
+RULE-SET,CN_HTTPDNS,🎯 全球直连
+RULE-SET,TutuGW/Encrypted_DNS.list,🚀 手动选择,no-resolve
+RULE-SET,TutuGW/category-games@cn.list,🎯 全球直连
+RULE-SET,TutuGW/Game_Download_CDN.list,🎯 全球直连,no-resolve
+RULE-SET,TutuGW/category-public-tracker.list,🎯 全球直连
+RULE-SET,TutuGW/github.list,🚀 GitHub
+RULE-SET,TutuGW/category-speedtest.list,🚀 测速工具
+RULE-SET,TutuGW/apple.list,🍎 苹果服务
+RULE-SET,TutuGW/steam.list,🎮 Steam
+RULE-SET,TutuGW/microsoft.list,Ⓜ️ 微软服务
+RULE-SET,TutuGW/googlefcm.list,📢 谷歌FCM
+RULE-SET,TutuGW/google.list,🇬 谷歌服务
+RULE-SET,TutuGW/gfw.list,🚀 手动选择
+RULE-SET,TutuGW/category-games.list,🎮 游戏平台
+RULE-SET,TutuGW/google-ip.list,🇬 谷歌服务,no-resolve
+RULE-SET,TutuGW/cn.list,🎯 全球直连
+GEOIP,CN,🎯 全球直连,no-resolve
+DEST-PORT,1-79,🔀 非标端口
+DEST-PORT,81-442,🔀 非标端口
+DEST-PORT,444-65535,🔀 非标端口
+FINAL,🐟 漏网之鱼
+"""
+    for label, path in (("Polymarket", POLYMARKET_PROVIDER), ("AI", AI_PROVIDER),
+                        ("AD5X", AD5X_PROVIDER), ("CN_HTTPDNS", CN_HTTPDNS_PROVIDER)):
+        # These are our own write_classical_provider outputs, not arbitrary YAML.
+        rules = [line.removeprefix("  - ") for line in path.read_text(encoding="utf-8").splitlines()[1:]]
+        if not rules:
+            raise ValueError(f"Empty Surge ruleset: {label}")
+        profile += f"\n[Ruleset {label}]\n" + "\n".join(rules) + "\n"
+    return profile
+
+
+def write_surge_bundle(directory: Path) -> None:
+    """Build a standalone local snapshot with --surge-dir NEW_DIRECTORY.
+
+    Set SURGE_POLICY_URL to the private Surge-format subscription, and
+    SURGE_SUSPEND_SSIDS to comma-separated literal Wi-Fi names. Never put
+    either value in the repository. The default sync always emits a blank
+    template, even if those environment variables are set.
+    """
+    # Never overwrite an installed profile or send local credentials to a converter.
+    if directory.exists():
+        raise FileExistsError("Please supply a new Surge staging directory")
+    ssids = tuple(filter(None, os.environ.get("SURGE_SUSPEND_SSIDS", "").split(",")))
+    policy_url = os.environ.get("SURGE_POLICY_URL", "")
+    if (ssids or policy_url) and directory.resolve().is_relative_to(Path(__file__).resolve().parents[2]):
+        raise ValueError("Please keep private Surge profiles outside the repository")
+    profile = build_surge_config(ssids, policy_url)
+    with ThreadPoolExecutor(max_workers=5) as pool:
+        lists = dict(zip(SURGE_LISTS, pool.map(fetch_text, SURGE_LISTS.values())))
+    converted = {name: surge_list(name, data) for name, data in lists.items()}
+    directory.mkdir(mode=0o700)
+    (directory / "TutuGW").mkdir()
+    for name, data in converted.items():
+        (directory / "TutuGW" / f"{name}.list").write_text(data, encoding="utf-8")
+    with (directory / SURGE_TARGET.name).open("x", encoding="utf-8") as profile_file:
+        os.fchmod(profile_file.fileno(), 0o600)
+        profile_file.write(profile)
+
+
 # Node filters use the shared US-RELAY-/HK- prefixes on both platforms.
 CLIENT_REPLACEMENTS = [
     (BASE_LINE, CLIENT_BASE_LINE),
@@ -507,6 +685,11 @@ def validate_generated(text: str, replacements: list[tuple[str, str]] = []) -> N
 
 
 def main() -> int:
+    if len(sys.argv) == 3 and sys.argv[1] == "--surge-dir":
+        write_surge_bundle(Path(sys.argv[2]))
+        return 0
+    if len(sys.argv) != 1:
+        raise ValueError("Expected no arguments or --surge-dir NEW_DIRECTORY")
     upstream = fetch_text(UPSTREAM_URL)
     lines = [line.rstrip() for line in upstream.replace("\r\n", "\n").splitlines()]
     lines = insert_base_config(lines)
@@ -527,7 +710,8 @@ def main() -> int:
     FRIEND_TARGET.write_text(friend_output, encoding="utf-8")
     write_base_config()
     write_custom_providers()
-    print(f"Synced OpenClash Lite config into {TARGET}, {CLIENT_TARGET}, and {FRIEND_TARGET}")
+    SURGE_TARGET.write_text(build_surge_config(), encoding="utf-8")
+    print(f"Synced {TARGET}, {CLIENT_TARGET}, {FRIEND_TARGET}, and {SURGE_TARGET}")
     return 0
 
 
