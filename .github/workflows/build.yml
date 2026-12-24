@@ -11,6 +11,7 @@ on:
       - '.github/workflows/build.yml'
       - 'config/**'
       - 'scripts/**'
+      - '!scripts/sub-store-route-mlkem.js'
       - 'files/**'
 
 permissions:
