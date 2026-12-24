@@ -238,15 +238,14 @@ class AIProviderTest(unittest.TestCase):
                      "DOMAIN-SUFFIX,claude.ai", "DOMAIN-SUFFIX,openai.com",
                      "DOMAIN-SUFFIX,chatgpt.com", "DOMAIN-SUFFIX,cursor.com",
                      "DOMAIN-SUFFIX,githubcopilot.com", "DOMAIN,origin-tracker.githubusercontent.com",
-                     "DOMAIN,http-intake.logs.us5.datadoghq.com",
+                     "DOMAIN-KEYWORD,datadog", "DOMAIN-KEYWORD,sift", SYNC.SENTRY_RULE,
                      "DOMAIN-SUFFIX,withpersona.com", "DOMAIN-SUFFIX,frompersona.com",
                      "IP-CIDR,160.79.104.0/23,no-resolve",
                      "IP-CIDR,153.61.224.0/22,no-resolve",
                      "IP-CIDR6,2607:6bc0::/48,no-resolve"):
             self.assertIn(f"  - {rule}", provider)
         self.assertFalse(any("160.79.104.0/21" in rule or "2607:6bc0::/32" in rule for rule in source))
-        self.assertFalse(any(rule.startswith("DOMAIN-KEYWORD," + keyword)
-                             for rule in source for keyword in ("sentry", "sift", "datadog")))
+        self.assertNotIn("DOMAIN-KEYWORD,sentry", source)
 
     def test_ip_options_survive_normalization(self):
         for rule in ("IP-CIDR,160.79.104.0/23,no-resolve",
@@ -354,32 +353,84 @@ class SurgeConfigTest(unittest.TestCase):
         for bad in (r"DOMAIN-REGEX,^unrecognized\.cn$", "DOMAIN,http://bad.cn", "NEW-TYPE,x.cn"):
             with self.assertRaises(ValueError):
                 SYNC.surge_list("cn", "DOMAIN-SUFFIX,cn\n" + bad)
-        for bad in ("DOMAIN,example.com,REJECT", "NEW-TYPE,example.com", "IP-CIDR,1.2.3.4/32,unknown"):
+        for bad in ("DOMAIN,example.com,REJECT", "NEW-TYPE,example.com", "IP-CIDR,1.2.3.4/32,unknown",
+                    SYNC.SENTRY_RULE.replace("sentry", "example")):
             with self.assertRaises(ValueError):
                 SYNC.normalize_list_rule(bad)
+        with self.assertRaises(ValueError):
+            SYNC.validate_surge_list("github", SYNC.SENTRY_RULE)
 
     def test_ai_keeps_dedicated_endpoints_without_capturing_shared_services(self):
         rules = SYNC.service_rules()["AI"]
-        self.assertFalse(any(r.startswith("DOMAIN-KEYWORD,") for r in rules))
+        self.assertCountEqual([r for r in rules if r.startswith("DOMAIN-KEYWORD,")],
+                              ["DOMAIN-KEYWORD,datadog", "DOMAIN-KEYWORD,sift"])
+        self.assertIn(SYNC.SENTRY_RULE, rules)
 
         def matches(host):
-            return any(rule == f"DOMAIN,{host}" or
-                       (rule.startswith("DOMAIN-SUFFIX,") and
-                        ("." + host).endswith("." + rule.split(",")[1])) for rule in rules)
+            for rule in rules:
+                kind, value = rule.split(",", 1)
+                if kind == "DOMAIN" and host == value:
+                    return True
+                if kind == "DOMAIN-SUFFIX" and ("." + host).endswith("." + value):
+                    return True
+                if kind == "DOMAIN-KEYWORD" and value in host:
+                    return True
+                if rule == SYNC.SENTRY_RULE and "sentry" in host and host != "sentry.ppy.sh" and not (
+                        host == "scsentry.cn" or host.endswith(".scsentry.cn")):
+                    return True
+            return False
 
         for host in ("api.openai.com", "chatgpt.com", "api.anthropic.com", "api.githubcopilot.com",
                      "copilot-proxy.githubusercontent.com", "origin-tracker.githubusercontent.com",
                      "copilot.microsoft.com", "app.openai.azure.com", "app.services.ai.azure.com",
                      "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com",
-                     "gateway.ai.cloudflare.com", "api.search.brave.com", "cdn.workos.com"):
+                     "gateway.ai.cloudflare.com", "api.search.brave.com", "cdn.workos.com",
+                     "claude.app", "claude.dev", "claudepages.dev", "claude.ai", "claudemcpclient.com",
+                     "anthropic.auth0.com", "anthropic.com.cdn.cloudflare.net", "inquiry.withpersona.com",
+                     "frompersona.com", "sentry.io", "o1158394.ingest.us.sentry.io", "statsigapi.net",
+                     "browser-intake-us5-datadoghq.com", "http-intake.logs.us5.datadoghq.com",
+                     "cdn.sift.com", "intercom.io", "js.intercomcdn.com", "cdn.usefathom.com",
+                     "time.nist.gov", "time.cloudflare.com", "ntp.ubuntu.com"):
             self.assertTrue(matches(host), host)
         for host in ("github.com", "api.github.com", "raw.githubusercontent.com", "github.io",
                      "microsoft.com", "login.microsoftonline.com", "onedrive.live.com", "azure.com",
                      "office.com", "bing.com", "storage.googleapis.com", "fonts.gstatic.com",
                      "lh3.googleusercontent.com", "speed.cloudflare.com", "dns.cloudflare.com",
-                     "example.workers.dev", "brave.com", "sentry.io", "intercom.io", "workos.com",
+                     "example.workers.dev", "brave.com", "scsentry.cn", "sentry.ppy.sh", "workos.com",
+                     "maps.googleapis.com", "time.apple.com", "time.windows.com", "pool.ntp.org",
                      "unrelated-claude.example", "cursor.example", "notopenai.com"):
             self.assertFalse(matches(host), host)
+
+    def test_claude_dependencies_delegated_to_existing_groups(self):
+        def entries(name):
+            return set((ROOT / SYNC.SURGE_RULE_DIR / f"{name}.list").read_text().splitlines())
+
+        # Maps and the 40 category-ntp entries already covered outside AI.
+        # A leading dot requires coverage of the whole subtree.
+        delegated = {
+            "Custom_Direct": [".cn.pool.ntp.org", ".pool.ntp.org", "time.izatcloud.net"],
+            "apple": ["time.apple.com", "time.asia.apple.com", "time.euro.apple.com"],
+            "microsoft": ["time.windows.com"],
+            "google": ["maps.googleapis.com", "time.google.com",
+                       *(f"time{i}.google.com" for i in range(1, 5))],
+            "gfw": ["time.facebook.com", *(f"time{i}.facebook.com" for i in range(1, 6))],
+            "cn": [".ntp.neu.edu.cn", ".ntp.ntsc.ac.cn", ".ntp.org.cn", "izattime.qcomgeo2.com",
+                   "time.amazonaws.cn", "time.hko.hk", "time.xtracloud.net", "xtratime.qcomgeo2.com",
+                   "ntp.aliyun.com", "ntp.tencent.com", *(f"ntp{i}.aliyun.com" for i in range(1, 8)),
+                   *(f"ntp{i}.tencent.com" for i in range(1, 6))],
+        }
+        for name, hosts in delegated.items():
+            rules = entries(name)
+            for host in hosts:
+                labels = host.lstrip(".").split(".")
+                covered = any("DOMAIN-SUFFIX," + ".".join(labels[i:]) in rules for i in range(len(labels)))
+                self.assertTrue(covered or (not host.startswith(".") and f"DOMAIN,{host}" in rules),
+                                (name, host))
+        self.assertIn("IP-CIDR,160.79.106.0/24", entries("google-ip"))
+        for resolver in ("1.1.1.1", "8.8.8.8"):
+            self.assertIn(f"IP-CIDR,{resolver}/32,no-resolve", entries("Encrypted_DNS"))
+        for network in ("160.79.104.0/23", "160.79.107.0/24", "160.79.108.0/22", "153.61.224.0/22"):
+            self.assertIn(f"IP-CIDR,{network},no-resolve", entries("AI"))
 
     def test_ai_domain_routing_survives_missing_remote_resources(self):
         rules = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()

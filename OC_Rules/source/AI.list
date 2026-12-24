@@ -18,11 +18,37 @@ DOMAIN,anthropic.auth0.com # ai-dns
 DOMAIN,anthropic-com.ghost.io # ai-dns
 DOMAIN,anthropic.com.cdn.cloudflare.net # ai-dns
 DOMAIN,servd-anthropic-website.b-cdn.net # ai-dns
-DOMAIN,http-intake.logs.us5.datadoghq.com
-# API inbound ranges only; outbound server ranges are not client destinations.
+# Claude coverage from https://ip.net.coffee/claude/site.html and geosite:anthropic.
+# MetaCubeX/meta-rules-dat 8b754943 (GPL-3.0, see ../COPYING.MetaCubeX).
+DOMAIN-SUFFIX,anthropic.team
+DOMAIN-SUFFIX,chatbotclaude.com
+DOMAIN-SUFFIX,claude.app
+DOMAIN-SUFFIX,claude.dev
+DOMAIN-SUFFIX,claude.new
+DOMAIN-SUFFIX,claude.site
+DOMAIN-SUFFIX,claudeacademy.com
+DOMAIN-SUFFIX,claudepages.dev
+DOMAIN-SUFFIX,claudestudio.com
+
+# Claude shared dependencies. The keywords cover the exact Datadog and Sentry
+# endpoints too. Preserve the existing category-games and gfw routes below.
+DOMAIN-KEYWORD,datadog
+DOMAIN-KEYWORD,sift
+AND,((DOMAIN-KEYWORD,sentry),(NOT,((DOMAIN-SUFFIX,scsentry.cn))),(NOT,((DOMAIN,sentry.ppy.sh))))
+DOMAIN-SUFFIX,statsigapi.net
+DOMAIN-SUFFIX,intercom.io
+DOMAIN-SUFFIX,intercomcdn.com
+DOMAIN,cdn.usefathom.com
+
+# Anthropic API destinations. AS399358 currently originates this /23 and two
+# IPv6 prefixes, both covered by the existing IPv6 guards before all providers.
 IP-CIDR,160.79.104.0/23,no-resolve
 IP-CIDR,153.61.224.0/22,no-resolve
 IP-CIDR6,2607:6bc0::/48,no-resolve
+# Net.Coffee's broader /21 also includes outbound addresses. Leave
+# 160.79.106.0/24 to google-ip and cover the remaining IPv4 destinations.
+IP-CIDR,160.79.107.0/24,no-resolve
+IP-CIDR,160.79.108.0/22,no-resolve
 
 # Claude identity verification: https://docs.withpersona.com/security
 DOMAIN-SUFFIX,withpersona.com
@@ -113,3 +139,81 @@ DOMAIN-SUFFIX,smithery.ai
 DOMAIN-SUFFIX,glama.ai
 DOMAIN-SUFFIX,composio.dev
 DOMAIN-SUFFIX,context7.com
+
+# Claude guide, geosite:category-ntp. Only entries without an explicit route
+# in another group. Do not capture all UDP/123 or override vendor time services.
+# https://github.com/MetaCubeX/meta-rules-dat/tree/8b7549438a0fcd7d7c925b1d7fc0351402774eb6/geo/geosite/classical
+# GPL-3.0, see ../COPYING.MetaCubeX.
+DOMAIN-SUFFIX,ats1.e-timing.ne.jp
+DOMAIN-SUFFIX,clock.isc.org
+DOMAIN-SUFFIX,ntp-os01.ocn.ad.jp
+DOMAIN-SUFFIX,ntp-tk01.ocn.ad.jp
+DOMAIN-SUFFIX,ntp-tk02.ocn.ad.jp
+DOMAIN-SUFFIX,ntp.dnsbalance.ring.gr.jp
+DOMAIN-SUFFIX,ntp.fiord.ru
+DOMAIN-SUFFIX,ntp.jst.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp.nat.ms
+DOMAIN-SUFFIX,ntp.nc.u-tokyo.ac.jp
+DOMAIN-SUFFIX,ntp.nic.cz
+DOMAIN-SUFFIX,ntp.nict.jp
+DOMAIN-SUFFIX,ntp.ring.gr.jp
+DOMAIN-SUFFIX,ntp.ripe.net
+DOMAIN-SUFFIX,ntp.se
+DOMAIN-SUFFIX,ntp.t.ring.gr.jp
+DOMAIN-SUFFIX,ntp.tohoku.ac.jp
+DOMAIN-SUFFIX,ntp.tut.ac.jp
+DOMAIN-SUFFIX,ntp0.ring.gr.jp
+DOMAIN-SUFFIX,ntp1.jst.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp1.plala.or.jp
+DOMAIN-SUFFIX,ntp1.ring.gr.jp
+DOMAIN-SUFFIX,ntp1.tohoku.ac.jp
+DOMAIN-SUFFIX,ntp1.v6.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp1.wakwak.com
+DOMAIN-SUFFIX,ntp2.jst.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp2.plala.or.jp
+DOMAIN-SUFFIX,ntp2.ring.gr.jp
+DOMAIN-SUFFIX,ntp2.tohoku.ac.jp
+DOMAIN-SUFFIX,ntp2.v6.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp2.wakwak.com
+DOMAIN-SUFFIX,ntp3.jst.mfeed.ad.jp
+DOMAIN-SUFFIX,ntp3.v6.mfeed.ad.jp
+DOMAIN-SUFFIX,s2csntp.miz.nao.ac.jp
+DOMAIN,ntp.time.nl
+DOMAIN,ntp.ubuntu.com
+DOMAIN,ntp.ufe.cz
+DOMAIN,ntp0.ntp-servers.net
+DOMAIN,ntp1.ntp-servers.net
+DOMAIN,ntp1.time.nl
+DOMAIN,ntp2.ntp-servers.net
+DOMAIN,ntp2.time.nl
+DOMAIN,ntp3.ntp-servers.net
+DOMAIN,ntp4.ntp-servers.net
+DOMAIN,ntp5.ntp-servers.net
+DOMAIN,ntp6.ntp-servers.net
+DOMAIN,ntp7.ntp-servers.net
+DOMAIN,ntppool1.time.nl
+DOMAIN,ntppool2.time.nl
+DOMAIN,stdtime.gov.hk
+DOMAIN,time-a-b.nist.gov
+DOMAIN,time-a-g.nist.gov
+DOMAIN,time-a-wwv.nist.gov
+DOMAIN,time-b-b.nist.gov
+DOMAIN,time-b-g.nist.gov
+DOMAIN,time-b-wwv.nist.gov
+DOMAIN,time-c-b.nist.gov
+DOMAIN,time-c-g.nist.gov
+DOMAIN,time-c-wwv.nist.gov
+DOMAIN,time-d-b.nist.gov
+DOMAIN,time-d-g.nist.gov
+DOMAIN,time-d-wwv.nist.gov
+DOMAIN,time-e-b.nist.gov
+DOMAIN,time-e-g.nist.gov
+DOMAIN,time-e-wwv.nist.gov
+DOMAIN,time.aws.com
+DOMAIN,time.chu.nrc.ca
+DOMAIN,time.cloudflare.com
+DOMAIN,time.nist.gov
+DOMAIN,time.nrc.ca
+DOMAIN,time.smg.gov.mo
+DOMAIN,time.ufe.cz
+DOMAIN,ut1-wwv.nist.gov

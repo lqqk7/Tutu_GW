@@ -32,6 +32,9 @@ AI_PROVIDER = Path("OC_Rules/rule/AI_Classical.yaml")
 AD5X_PROVIDER = Path("OC_Rules/rule/AD5X_Classical.yaml")
 CN_HTTPDNS_PROVIDER = Path("OC_Rules/rule/CN_HTTPDNS_Classical.yaml")
 AI_RULES = Path("OC_Rules/source/AI.list")
+# Only this reviewed logical expression is supported in the shared AI provider.
+SENTRY_RULE = ("AND,((DOMAIN-KEYWORD,sentry),(NOT,((DOMAIN-SUFFIX,scsentry.cn))),"
+               "(NOT,((DOMAIN,sentry.ppy.sh))))")
 POLYMARKET_RULES = Path("OC_Rules/source/Polymarket.list")
 POLYMARKET_PROVIDER = Path("OC_Rules/rule/Polymarket_Classical.yaml")
 POLYMARKET_GROUP = "Polymarket 国际站"
@@ -348,6 +351,8 @@ def normalize_list_rule(line: str) -> str | None:
     line = re.split(r"\s+#", line.strip(), maxsplit=1)[0].strip()
     if not line or line.startswith("#"):
         return None
+    if line == SENTRY_RULE:
+        return line
 
     parts = [part.strip() for part in line.split(",")]
     if parts[0] not in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6"}:
@@ -509,6 +514,8 @@ def validate_surge_list(name: str, data: str, previous: str = "") -> None:
             valid = "/" in value and network.version == (4 if kind == "IP-CIDR" else 6)
         elif kind in ("SRC-PORT", "DEST-PORT"):
             valid = value.isdecimal() and 1 <= int(value) <= 65535
+        elif kind == "AND":
+            valid = name == "AI" and line == SENTRY_RULE
         else:
             valid = line == "HOSTNAME-TYPE,SIMPLE" and name == "private"
         if not valid:
