@@ -4,6 +4,8 @@ import os
 import re
 import tempfile
 import unittest
+from fnmatch import fnmatchcase
+from itertools import product
 from pathlib import Path
 from unittest.mock import patch
 
@@ -434,7 +436,8 @@ class SurgeConfigTest(unittest.TestCase):
                 return {p: p.read_bytes() for p in Path(tmp).rglob("*") if p.is_file()}
             before = snapshot()
             for invalid in ("", "DOMAIN,only-one.example", "DOMAIN,a.example,REJECT\n" * 4,
-                            "IP-CIDR,192.999.0.0/16\n" * 4, "DOMAIN,https://invalid.example\n" * 4):
+                            "IP-CIDR,192.999.0.0/16\n" * 4, "DOMAIN,https://invalid.example\n" * 4,
+                            "DOMAIN,new.example\n" * 4 + r"DOMAIN-REGEX,^unknown$"):
                 fetch.side_effect = lambda url: (invalid if url.endswith("/Game_Download_CDN.list")
                                                  else "DOMAIN,new.example\n" * 4)
                 with self.assertRaises(ValueError):
@@ -452,6 +455,32 @@ class SurgeConfigTest(unittest.TestCase):
         for invalid in ("# empty", "DOMAIN-REGEX,^new$", "<html>error</html>", "DOMAIN,"):
             with self.assertRaises(ValueError):
                 SYNC.surge_list("example", invalid)
+
+    def test_awsdns_cn_wildcards_match_only_the_original_subdomains(self):
+        for regex in (r".+\.awsdns-cn-[0-9][0-9]\.(biz|com|net|top)$",
+                      r".+\.awsdns-cn-[0-9][a-e0-9]\.cn$"):
+            with self.subTest(regex=regex):
+                text = SYNC.surge_list("cn", "DOMAIN-REGEX," + regex)
+                SYNC.validate_surge_list("cn", text)
+                patterns = []
+                for line in text.splitlines():
+                    self.assertTrue(line.startswith("DOMAIN-WILDCARD,"))
+                    patterns.append(line.split(",", 1)[1])
+                for prefix, code, suffix in product(
+                        ("", ".", "a.", "ns.example."),
+                        ("00", "09", "99", "0a", "1b", "2c", "3d", "9e", "0f", "a0", "1", "123"),
+                        ("biz", "com", "net", "top", "cn", "org", "com.example")):
+                    host = f"{prefix}awsdns-cn-{code}.{suffix}"
+                    self.assertEqual(any(fnmatchcase(host, p) for p in patterns),
+                                     bool(re.search(regex, host)), host)
+                with self.assertRaisesRegex(ValueError, "Unsupported regular expression"):
+                    SYNC.surge_list("google", "DOMAIN-REGEX," + regex)
+
+    def test_awsdns_cn_rejects_unknown_regex_variants(self):
+        for rule in (r"DOMAIN-REGEX,.+\.awsdns-cn-[0-9][0-9]\.(biz|com|net|org)$",
+                     r"DOMAIN-REGEX,.+\.awsdns-cn-[0-9][a-f0-9]\.cn$"):
+            with self.assertRaisesRegex(ValueError, "Unsupported regular expression"):
+                SYNC.surge_list("cn", "DOMAIN,existing.example\n" + rule)
 
     def test_regex_conversion_preserves_numeric_download_hosts(self):
         text = SYNC.surge_list("category-games@cn",

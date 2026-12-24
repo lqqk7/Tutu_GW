@@ -434,6 +434,13 @@ def surge_list(name: str, text: str) -> str:
             # Surge has no DOMAIN-REGEX. Some patterns are covered by suffixes.
             if name == "private" and value == "^[a-z]([a-z0-9-]{0,61}[a-z0-9])?$":
                 result.append("HOSTNAME-TYPE,SIMPLE")
+            elif name == "cn" and value == r".+\.awsdns-cn-[0-9][0-9]\.(biz|com|net|top)$":
+                # Require a subdomain and keep both digits mandatory.
+                result.extend(f"DOMAIN-WILDCARD,?*.awsdns-cn-[0-9][0-9].{tld}"
+                              for tld in ("biz", "com", "net", "top"))
+            elif name == "cn" and value == r".+\.awsdns-cn-[0-9][a-e0-9]\.cn$":
+                result.extend(f"DOMAIN-WILDCARD,?*.awsdns-cn-[0-9]{last}.cn"
+                              for last in ("[0-9]", "a", "b", "c", "d", "e"))
             elif any(value.endswith(suffix.replace(".", r"\.") + "$") and
                      f"DOMAIN-SUFFIX,{suffix}" in text.splitlines()
                      for suffix in ("ooklaserver.net", "googlevideo.com", "xn--ngstr-lra8j.com")):
