@@ -230,20 +230,20 @@ class AIProviderTest(unittest.TestCase):
             self.assertNotIn("PORT,123)", (ROOT / path).read_text())
 
     def test_provider_preserves_source_rules_and_no_resolve(self):
-        source = list(dict.fromkeys(rule for line in (ROOT / SYNC.AI_RULES).read_text().splitlines()
-                                   if (rule := SYNC.normalize_list_rule(line))))
+        source = [rule for line in (ROOT / SYNC.AI_RULES).read_text().splitlines()
+                  if (rule := SYNC.normalize_list_rule(line))]
         provider = (ROOT / SYNC.AI_PROVIDER).read_text().splitlines()[1:]
-        self.assertEqual(provider, [f"  - {rule}" for rule in source])
+        self.assertEqual(provider, [f"  - {rule}" for rule in SYNC.deduplicate_rules(source)])
         for rule in ("DOMAIN-SUFFIX,claudemcpcontent.com",
                      "DOMAIN-SUFFIX,claude.ai", "DOMAIN-SUFFIX,openai.com",
                      "DOMAIN-SUFFIX,chatgpt.com", "DOMAIN-SUFFIX,cursor.com",
-                     "DOMAIN-SUFFIX,github.com",
+                     "DOMAIN-SUFFIX,githubcopilot.com", "DOMAIN,origin-tracker.githubusercontent.com",
                      "DOMAIN,http-intake.logs.us5.datadoghq.com",
                      "DOMAIN-SUFFIX,withpersona.com", "DOMAIN-SUFFIX,frompersona.com",
                      "IP-CIDR,160.79.104.0/23,no-resolve",
                      "IP-CIDR,153.61.224.0/22,no-resolve",
                      "IP-CIDR6,2607:6bc0::/48,no-resolve"):
-            self.assertIn(rule, source)
+            self.assertIn(f"  - {rule}", provider)
         self.assertFalse(any("160.79.104.0/21" in rule or "2607:6bc0::/32" in rule for rule in source))
         self.assertFalse(any(rule.startswith("DOMAIN-KEYWORD," + keyword)
                              for rule in source for keyword in ("sentry", "sift", "datadog")))
@@ -335,6 +335,52 @@ class ClientConfigTest(unittest.TestCase):
 
 
 class SurgeConfigTest(unittest.TestCase):
+    def test_deduplication_uses_full_label_boundaries_and_preserves_order(self):
+        rules = ["DOMAIN,a.example.com", "DOMAIN,notexample.com", "DOMAIN,example.com",
+                 "DOMAIN-SUFFIX,b.example.com", "DOMAIN,example.com.net",
+                 "DOMAIN-SUFFIX,example.com", "DOMAIN-SUFFIX,Example.COM",
+                 "DOMAIN-WILDCARD,?*.x.example.com", "DOMAIN-WILDCARD,?*.example[0-9].com",
+                 "DOMAIN,abc.test", "DOMAIN-KEYWORD,abc", "DOMAIN-KEYWORD,abcde",
+                 "IP-CIDR,10.0.0.0/8", "IP-CIDR,10.0.0.0/8,no-resolve",
+                 "DEST-PORT,443", "SRC-PORT,443"]
+        expected = [rules[i] for i in (1, 4, 5, 8, 10, 12, 13, 14, 15)]
+        self.assertEqual(SYNC.deduplicate_rules(rules), expected)
+        self.assertEqual(SYNC.deduplicate_rules(expected), expected)
+        self.assertEqual(SYNC.deduplicate_rules(rules[:1]), rules[:1])
+
+    def test_convert_before_deduplicating_and_reject_unknown_or_malformed_rules(self):
+        aws = r"DOMAIN-REGEX,.+\.awsdns-cn-[0-9][a-e0-9]\.cn$"
+        self.assertEqual(SYNC.surge_list("cn", aws + "\nDOMAIN-SUFFIX,cn"), "DOMAIN-SUFFIX,cn\n")
+        for bad in (r"DOMAIN-REGEX,^unrecognized\.cn$", "DOMAIN,http://bad.cn", "NEW-TYPE,x.cn"):
+            with self.assertRaises(ValueError):
+                SYNC.surge_list("cn", "DOMAIN-SUFFIX,cn\n" + bad)
+        for bad in ("DOMAIN,example.com,REJECT", "NEW-TYPE,example.com", "IP-CIDR,1.2.3.4/32,unknown"):
+            with self.assertRaises(ValueError):
+                SYNC.normalize_list_rule(bad)
+
+    def test_ai_keeps_dedicated_endpoints_without_capturing_shared_services(self):
+        rules = SYNC.service_rules()["AI"]
+        self.assertFalse(any(r.startswith("DOMAIN-KEYWORD,") for r in rules))
+
+        def matches(host):
+            return any(rule == f"DOMAIN,{host}" or
+                       (rule.startswith("DOMAIN-SUFFIX,") and
+                        ("." + host).endswith("." + rule.split(",")[1])) for rule in rules)
+
+        for host in ("api.openai.com", "chatgpt.com", "api.anthropic.com", "api.githubcopilot.com",
+                     "copilot-proxy.githubusercontent.com", "origin-tracker.githubusercontent.com",
+                     "copilot.microsoft.com", "app.openai.azure.com", "app.services.ai.azure.com",
+                     "generativelanguage.googleapis.com", "us-central1-aiplatform.googleapis.com",
+                     "gateway.ai.cloudflare.com", "api.search.brave.com", "cdn.workos.com"):
+            self.assertTrue(matches(host), host)
+        for host in ("github.com", "api.github.com", "raw.githubusercontent.com", "github.io",
+                     "microsoft.com", "login.microsoftonline.com", "onedrive.live.com", "azure.com",
+                     "office.com", "bing.com", "storage.googleapis.com", "fonts.gstatic.com",
+                     "lh3.googleusercontent.com", "speed.cloudflare.com", "dns.cloudflare.com",
+                     "example.workers.dev", "brave.com", "sentry.io", "intercom.io", "workos.com",
+                     "unrelated-claude.example", "cursor.example", "notopenai.com"):
+            self.assertFalse(matches(host), host)
+
     def test_ai_domain_routing_survives_missing_remote_resources(self):
         rules = SYNC.build_surge_config().split("[Rule]\n")[1].splitlines()
         for host in SYNC.ai_dns_hosts():
@@ -427,19 +473,21 @@ class SurgeConfigTest(unittest.TestCase):
             self.assertEqual(len(list(SYNC.SURGE_RULE_DIR.glob("*.list"))), 23)
 
     def test_bad_upstream_keeps_last_public_snapshot(self):
+        old = "".join(f"DOMAIN,old{i}.example\n" for i in range(4))
+        new = "".join(f"DOMAIN,new{i}.example\n" for i in range(4))
         with tempfile.TemporaryDirectory() as tmp, patch.object(
                 SYNC, "SURGE_TARGET", Path(tmp) / "template.conf"), patch.object(
                 SYNC, "SURGE_RULE_DIR", Path(tmp) / "lists"), patch.object(
-                SYNC, "fetch_text", return_value="DOMAIN,old.example\n" * 4) as fetch:
+                SYNC, "fetch_text", return_value=old) as fetch:
             SYNC.publish_surge_rules()
             def snapshot():
                 return {p: p.read_bytes() for p in Path(tmp).rglob("*") if p.is_file()}
             before = snapshot()
-            for invalid in ("", "DOMAIN,only-one.example", "DOMAIN,a.example,REJECT\n" * 4,
+            for invalid in ("", "DOMAIN,only-one.example", "DOMAIN,repeated.example\n" * 4,
+                            "DOMAIN,a.example,REJECT\n" * 4,
                             "IP-CIDR,192.999.0.0/16\n" * 4, "DOMAIN,https://invalid.example\n" * 4,
-                            "DOMAIN,new.example\n" * 4 + r"DOMAIN-REGEX,^unknown$"):
-                fetch.side_effect = lambda url: (invalid if url.endswith("/Game_Download_CDN.list")
-                                                 else "DOMAIN,new.example\n" * 4)
+                            new + r"DOMAIN-REGEX,^unknown$"):
+                fetch.side_effect = lambda url: invalid if url.endswith("/Game_Download_CDN.list") else new
                 with self.assertRaises(ValueError):
                     SYNC.publish_surge_rules()
                 self.assertEqual(before, snapshot())

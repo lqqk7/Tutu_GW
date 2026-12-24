@@ -1,6 +1,6 @@
-# AI services aggregate
-# Shared routes. Mark only AI-specific endpoints with # ai-dns.
-# Shared vendors, keywords and IP ranges must not change DNS for other apps.
+# AI routes shared by OpenClash and Surge. Only # ai-dns entries override DNS.
+# Leave shared sites, sign-in pages and CDNs to their existing provider rules.
+# Keep dedicated APIs here even when a later vendor list also matches them.
 
 # Anthropic / Claude
 # Reviewed against https://code.claude.com/docs/en/network-config
@@ -18,12 +18,7 @@ DOMAIN,anthropic.auth0.com # ai-dns
 DOMAIN,anthropic-com.ghost.io # ai-dns
 DOMAIN,anthropic.com.cdn.cloudflare.net # ai-dns
 DOMAIN,servd-anthropic-website.b-cdn.net # ai-dns
-DOMAIN,browser-intake-us5-datadoghq.com
 DOMAIN,http-intake.logs.us5.datadoghq.com
-DOMAIN,cdn.usefathom.com
-DOMAIN-SUFFIX,sift.com
-DOMAIN-KEYWORD,anthropic
-DOMAIN-KEYWORD,claude
 # API inbound ranges only; outbound server ranges are not client destinations.
 IP-CIDR,160.79.104.0/23,no-resolve
 IP-CIDR,153.61.224.0/22,no-resolve
@@ -42,10 +37,13 @@ DOMAIN-SUFFIX,oaistatic.com # ai-dns
 DOMAIN-SUFFIX,oaiusercontent.com # ai-dns
 DOMAIN-SUFFIX,oaicdn.com # ai-dns
 DOMAIN-SUFFIX,oaistatsig.com # ai-dns
-DOMAIN-SUFFIX,workos.com
-DOMAIN-SUFFIX,workoscdn.com
-DOMAIN-KEYWORD,openai
-DOMAIN-KEYWORD,chatgpt
+# ChatGPT login dependencies, without routing all WorkOS customers through AI.
+# https://help.openai.com/en/articles/9247338
+DOMAIN,cdn.workos.com
+DOMAIN,forwarder.workos.com
+DOMAIN,frontend-apps-multi-region.workos.com
+DOMAIN,images.workoscdn.com
+DOMAIN,setup.workos.com
 
 # Google Gemini / AI Studio / Vertex AI
 DOMAIN-SUFFIX,generativeai.google # ai-dns
@@ -55,19 +53,14 @@ DOMAIN-SUFFIX,notebooklm.google # ai-dns
 DOMAIN,aistudio.google.com # ai-dns
 DOMAIN,makersuite.google.com # ai-dns
 DOMAIN,alkalicore-pa.clients6.google.com # ai-dns
-DOMAIN-SUFFIX,googleapis.com
-DOMAIN-SUFFIX,googleusercontent.com
-DOMAIN-SUFFIX,gstatic.com
 DOMAIN,generativelanguage.googleapis.com # ai-dns
 DOMAIN,aiplatform.googleapis.com # ai-dns
 DOMAIN,cloudaicompanion.googleapis.com # ai-dns
 DOMAIN,cloudcode-pa.googleapis.com # ai-dns
+DOMAIN,us-central1-aiplatform.googleapis.com
 DOMAIN-SUFFIX,notebooklm.google.com # ai-dns
 DOMAIN-SUFFIX,gemini.google.com # ai-dns
 DOMAIN-SUFFIX,antigravity.google # ai-dns
-DOMAIN-KEYWORD,gemini
-DOMAIN-KEYWORD,vertexai
-DOMAIN-KEYWORD,generativeai
 
 # Cursor / Anysphere
 DOMAIN-SUFFIX,cursor.com # ai-dns
@@ -75,75 +68,31 @@ DOMAIN-SUFFIX,cursor.sh # ai-dns
 DOMAIN-SUFFIX,cursor-cdn.com # ai-dns
 DOMAIN-SUFFIX,getcursor.com # ai-dns
 DOMAIN-SUFFIX,anysphere.co # ai-dns
-DOMAIN-KEYWORD,cursor
-DOMAIN-KEYWORD,anysphere
 
-# GitHub / GitHub Copilot
-DOMAIN-SUFFIX,github.com
-DOMAIN-SUFFIX,github.dev
-DOMAIN-SUFFIX,github.io
-DOMAIN-SUFFIX,githubapp.com
-DOMAIN-SUFFIX,githubassets.com
+# GitHub Copilot. Shared GitHub authentication and repository traffic stay on GitHub.
+# https://docs.github.com/en/copilot/reference/copilot-allowlist-reference
 DOMAIN-SUFFIX,githubcopilot.com # ai-dns
 DOMAIN,copilot.microsoft.com # ai-dns
 DOMAIN,copilot-proxy.githubusercontent.com # ai-dns
-DOMAIN-SUFFIX,githubnext.com
-DOMAIN-SUFFIX,githubpreview.dev
-DOMAIN-SUFFIX,githubstatus.com
-DOMAIN-SUFFIX,githubusercontent.com
-DOMAIN,github-cloud.s3.amazonaws.com
-DOMAIN,github-production-release-asset-2e65be.s3.amazonaws.com
-DOMAIN,github-production-repository-file-5c1aeb.s3.amazonaws.com
-DOMAIN,github-production-user-asset-6210df.s3.amazonaws.com
+DOMAIN,origin-tracker.githubusercontent.com
+DOMAIN,copilot-telemetry.githubusercontent.com
+DOMAIN,copilot-telemetry-service.githubusercontent.com
+DOMAIN,copilotprodattachments.blob.core.windows.net
+DOMAIN,production-copilot-host-westus.webpubsub.azure.com
 
-# Microsoft Copilot / Azure OpenAI / VS Code
-DOMAIN-SUFFIX,microsoft.com
-DOMAIN-SUFFIX,microsoftonline.com
-DOMAIN-SUFFIX,msauth.net
-DOMAIN-SUFFIX,msftauth.net
-DOMAIN-SUFFIX,live.com
-DOMAIN-SUFFIX,office.com
-DOMAIN-SUFFIX,office.net
-DOMAIN-SUFFIX,windows.net
-DOMAIN-SUFFIX,azure.com
-DOMAIN-SUFFIX,azure.net
-DOMAIN-SUFFIX,azure-api.net
-DOMAIN-SUFFIX,azureedge.net
-DOMAIN-SUFFIX,azurefd.net
-DOMAIN-SUFFIX,azurewebsites.net
+# Azure OpenAI / Foundry
+DOMAIN-SUFFIX,services.ai.azure.com
 DOMAIN-SUFFIX,openai.azure.com # ai-dns
-DOMAIN-SUFFIX,visualstudio.com
-DOMAIN-SUFFIX,vscode.dev
-DOMAIN-SUFFIX,vscode-cdn.net
-DOMAIN-SUFFIX,bing.com
-DOMAIN-SUFFIX,bingapis.com
-DOMAIN-SUFFIX,msedge.net
-DOMAIN,gallerycdn.vsassets.io
 
-# Cloudflare / Workers AI / AI Gateway
+# Cloudflare AI Gateway
 DOMAIN,gateway.ai.cloudflare.com # ai-dns
-DOMAIN-SUFFIX,cloudflare.com
-DOMAIN-SUFFIX,cloudflareaccess.com
-DOMAIN-SUFFIX,cloudflareclient.com
-DOMAIN-SUFFIX,cloudflareinsights.com
-DOMAIN-SUFFIX,cloudflare-quic.com
-DOMAIN-SUFFIX,cloudflarestream.com
-DOMAIN-SUFFIX,cloudflareworkers.com
-DOMAIN-SUFFIX,workers.dev
-DOMAIN-SUFFIX,pages.dev
-DOMAIN-SUFFIX,trycloudflare.com
-DOMAIN-SUFFIX,argotunnel.com
-DOMAIN-SUFFIX,r2.cloudflarestorage.com
 
 # OpenRouter / Perplexity / xAI
 DOMAIN-SUFFIX,openrouter.ai # ai-dns
-DOMAIN-KEYWORD,openrouter
 DOMAIN-SUFFIX,perplexity.ai # ai-dns
 DOMAIN-SUFFIX,pplx.ai # ai-dns
-DOMAIN-KEYWORD,perplexity
 DOMAIN-SUFFIX,x.ai # ai-dns
 DOMAIN-SUFFIX,grok.com # ai-dns
-DOMAIN-KEYWORD,grok
 
 # Hugging Face
 DOMAIN-SUFFIX,huggingface.co # ai-dns
@@ -151,32 +100,16 @@ DOMAIN-SUFFIX,huggingface.com # ai-dns
 DOMAIN-SUFFIX,hf.co # ai-dns
 DOMAIN-SUFFIX,hf.space # ai-dns
 DOMAIN-SUFFIX,spaces.huggingface.tech
-DOMAIN-KEYWORD,huggingface
 
 # AI search APIs
 DOMAIN-SUFFIX,tavily.com # ai-dns
 DOMAIN-SUFFIX,tavily.ai # ai-dns
-DOMAIN-KEYWORD,tavily
-DOMAIN-SUFFIX,brave.com
-DOMAIN-SUFFIX,brave.software
-DOMAIN-SUFFIX,bravesoftware.com
-DOMAIN-SUFFIX,bravecdn.com
-DOMAIN-KEYWORD,brave
+DOMAIN,api.search.brave.com
 
-# MCP / AI developer integrations
+# MCP services, excluding general automation and cloud hosting platforms
 DOMAIN-SUFFIX,modelcontextprotocol.io
 DOMAIN-SUFFIX,mcp.so
 DOMAIN-SUFFIX,smithery.ai
 DOMAIN-SUFFIX,glama.ai
 DOMAIN-SUFFIX,composio.dev
-DOMAIN-SUFFIX,pipedream.com
-DOMAIN-SUFFIX,zapier.com
-DOMAIN-SUFFIX,nango.dev
 DOMAIN-SUFFIX,context7.com
-DOMAIN-SUFFIX,upstash.com
-
-# Shared telemetry / auth helpers used by multiple AI web apps
-DOMAIN-SUFFIX,statsigapi.net
-DOMAIN-SUFFIX,sentry.io
-DOMAIN-SUFFIX,intercom.io
-DOMAIN-SUFFIX,intercomcdn.com

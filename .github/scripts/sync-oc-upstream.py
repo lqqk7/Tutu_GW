@@ -112,7 +112,7 @@ CN_HTTPDNS_RULES = [
 ]
 
 def ai_dns_hosts() -> list[str]:
-    """Keep resolver overrides separate from the broader legacy routing list."""
+    """Only explicitly marked AI destinations receive resolver overrides."""
     hosts = []
     for line in AI_RULES.read_text(encoding="utf-8").splitlines():
         if not line.endswith(" # ai-dns"):
@@ -351,14 +351,34 @@ def normalize_list_rule(line: str) -> str | None:
 
     parts = [part.strip() for part in line.split(",")]
     if parts[0] not in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD", "IP-CIDR", "IP-CIDR6"}:
-        return None
-    if len(parts) < 2:
-        return None
+        raise ValueError(f"Unsupported service rule: {line}")
+    if len(parts) != 2 and not (parts[0] in {"IP-CIDR", "IP-CIDR6"} and parts[2:] == ["no-resolve"]):
+        raise ValueError(f"Unsupported service rule: {line}")
+    return ",".join(parts)
 
-    # Classical providers support no-resolve on IP rules; keep the source option.
-    if parts[0] in {"IP-CIDR", "IP-CIDR6"} and "no-resolve" in parts[2:]:
-        return ",".join([*parts[:2], "no-resolve"])
-    return ",".join(parts[:2])
+
+def deduplicate_rules(rules: list[str]) -> list[str]:
+    """Only compare within one policy-free list. Keep the surviving rules in source order."""
+    unique = {}
+    for rule in rules:
+        kind, _, value = rule.partition(",")
+        unique.setdefault((kind, value.lower()), rule)
+    suffixes = {value for kind, value in unique if kind == "DOMAIN-SUFFIX"}
+    keywords = {value for kind, value in unique if kind == "DOMAIN-KEYWORD"}
+    kept = []
+    for (kind, value), rule in unique.items():
+        if kind in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-WILDCARD"}:
+            # Only whole labels count. A wildcard must have a literal covered tail.
+            tail = value.partition(".")[2] if kind == "DOMAIN-SUFFIX" else value
+            while tail and tail not in suffixes:
+                tail = tail.partition(".")[2]
+            if tail:
+                continue
+        if kind in {"DOMAIN", "DOMAIN-SUFFIX", "DOMAIN-KEYWORD"} and any(
+                word in value and (kind != "DOMAIN-KEYWORD" or word != value) for word in keywords):
+            continue
+        kept.append(rule)
+    return kept
 
 
 def write_classical_provider(path: Path, rules: list[str]) -> None:
@@ -370,25 +390,15 @@ def write_classical_provider(path: Path, rules: list[str]) -> None:
 
 def service_rules() -> dict[str, list[str]]:
     """Read the same source files for both clients, even on Surge-only runs."""
-    ai_rules: list[str] = []
-    seen: set[str] = set()
-    for line in AI_RULES.read_text(encoding="utf-8").splitlines():
-        rule = normalize_list_rule(line)
-        if rule and rule not in seen:
-            ai_rules.append(rule)
-            seen.add(rule)
+    def read_rules(path: Path) -> list[str]:
+        return [rule for line in path.read_text(encoding="utf-8").splitlines()
+                if (rule := normalize_list_rule(line))]
 
-    if not ai_rules:
-        raise RuntimeError("No AI rules generated")
-
-    polymarket_rules = [
-        rule for line in POLYMARKET_RULES.read_text(encoding="utf-8").splitlines()
-        if (rule := normalize_list_rule(line))
-    ]
-    if not polymarket_rules:
-        raise RuntimeError("No Polymarket rules generated")
-    return {"Polymarket": polymarket_rules, "AI": ai_rules, "AD5X": AD5X_RULES,
-            "CN_HTTPDNS": CN_HTTPDNS_RULES}
+    lists = {"Polymarket": read_rules(POLYMARKET_RULES), "AI": read_rules(AI_RULES),
+             "AD5X": AD5X_RULES, "CN_HTTPDNS": CN_HTTPDNS_RULES}
+    for name, rules in lists.items():
+        validate_surge_list(name, "\n".join(rules))
+    return {name: deduplicate_rules(rules) for name, rules in lists.items()}
 
 
 def write_custom_providers() -> None:
@@ -471,7 +481,9 @@ def surge_list(name: str, text: str) -> str:
         result.append(f"{kind},{value}")
     if not result:
         raise ValueError(f"Empty Surge rule list: {name}")
-    return "\n".join(result) + "\n"
+    # A malformed subdomain must still fail validation even if a suffix covers it.
+    validate_surge_list(name, "\n".join(result))
+    return "\n".join(deduplicate_rules(result)) + "\n"
 
 
 def download_surge_lists() -> dict[str, str]:
