@@ -1,7 +1,6 @@
 #!/usr/bin/env python3
-"""Verify GitHub Raw templates and refresh Fastly rule providers on main."""
+"""Verify published OpenClash templates and rule providers on GitHub Raw."""
 import gzip
-import json
 import re
 import subprocess
 import sys
@@ -11,11 +10,6 @@ import zlib
 from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 
-# The running OpenClash profile uses this host instead of GitHub Raw. A generic
-# jsDelivr purge can leave this hostname's gzip variant cached.
-CDN = "https://fastly.jsdelivr.net/gh/lqqk7/Tutu_GW@main/"
-# The subscription converter fetches the INI from GitHub Raw, before
-# OpenClash rewrites the generated YAML provider URLs to Fastly.
 RAW = "https://raw.githubusercontent.com/lqqk7/Tutu_GW/main/"
 FETCH_ERRORS = (OSError, HTTPException, EOFError, ValueError, zlib.error)
 RULES = "OC_Rules/"
@@ -29,7 +23,7 @@ def git(*args: str) -> bytes:
 def changed_assets(before: str) -> list[str]:
     if not re.fullmatch(r"[0-9a-f]{40}", before):
         raise ValueError("Expected the full pre-push commit SHA")
-    if before == "0" * 40:  # New branch
+    if before == "0" * 40:  # New branch or a manual full verification
         files = git("ls-tree", "-r", "-z", "--name-only", "HEAD", "--", RULES)
     else:
         files = git("diff", "--no-renames", "--diff-filter=AM", "--name-only", "-z",
@@ -37,8 +31,8 @@ def changed_assets(before: str) -> list[str]:
     return [path for path in files.decode().split("\0") if ASSET.fullmatch(path)]
 
 
-def request(url: str, method: str = "GET", encoding: str = "identity") -> bytes:
-    req = urllib.request.Request(url, method=method, headers={"Accept-Encoding": encoding})
+def request(url: str, encoding: str) -> bytes:
+    req = urllib.request.Request(url, headers={"Accept-Encoding": encoding})
     with urllib.request.urlopen(req, timeout=12) as response:
         data = response.read()
         if response.headers.get("Content-Encoding", "").lower() == "gzip":
@@ -55,29 +49,15 @@ def verify(url: str, expected: bytes) -> None:
                              f"({len(data)} bytes, expected {len(expected)})")
 
 
-def purge_and_verify(url: str, expected: bytes) -> None:
-    reply = json.loads(request(url, method="PURGE"))
-    if not isinstance(reply, dict) or reply.get("status") != "ok":
-        raise ValueError(f"Fastly did not confirm purge: {reply!r}")
-    verify(url, expected)
-
-
-def refresh(path: str, expected: bytes) -> bool:
-    template = path.endswith(".ini")
-    url = (RAW if template else CDN) + path
-    # A Fastly MISS still served the previous @main snapshot 26 minutes
-    # after a push. Retry only stale files at +30s, +10m and +35m.
-    # Raw has a 5-minute cache. Do not send PURGE to GitHub.
-    delays = (0, 30, 90, 210) if template else (0, 30, 570, 1500)
-    for delay in delays:
+def verify_asset(path: str, expected: bytes) -> bool:
+    url = RAW + path
+    # Allow GitHub Raw's five-minute cache to expire before the last retry.
+    for delay in (0, 30, 90, 210):
         if delay:
             print(f"Retrying {path} in {delay}s", flush=True)
             time.sleep(delay)
         try:
-            if template:
-                verify(url, expected)
-            else:
-                purge_and_verify(url, expected)
+            verify(url, expected)
         except FETCH_ERRORS as exc:
             print(f"{url}: {exc}", file=sys.stderr, flush=True)
             continue
@@ -101,12 +81,12 @@ def main(before: str) -> int:
             print(f"Skipping {path}: main has moved on")
             continue
         pending[path] = git("show", f"HEAD:{path}")
-    # One stale object must not delay purging the other changed files.
+    # Retry stale files independently.
     with ThreadPoolExecutor(max_workers=7) as pool:
-        results = pool.map(refresh, pending, pending.values())
+        results = pool.map(verify_asset, pending, pending.values())
         failed = [path for path, ok in zip(pending, results) if not ok]
     if failed:
-        print(f"::error::CDN refresh failed: {', '.join(failed)}")
+        print(f"::error::GitHub Raw verification failed: {', '.join(failed)}")
         return 1
     return 0
 

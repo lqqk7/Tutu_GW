@@ -6,7 +6,7 @@ on:
   workflow_dispatch:
     inputs:
       cdn_base:
-        description: '补刷新该提交之后变更的规则和模板（可选，填 40 位提交 SHA）'
+        description: '校验指定提交之后变更的规则和模板（可选，填 40 位 SHA 或 40 个 0 全量校验）'
         required: false
         type: string
   push:
@@ -78,8 +78,8 @@ jobs:
             exit 1
           fi
 
-      - name: Test CDN refresh before publishing
-        run: python3 -B .github/scripts/test_refresh_oc_cdn.py
+      - name: Test GitHub Raw verification before publishing
+        run: python3 -B .github/scripts/test_verify_oc_raw.py
 
       - name: Commit rules if changed
         id: publish
@@ -97,23 +97,23 @@ jobs:
           echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
   # A push made with GITHUB_TOKEN doesn't start another push workflow.
-  refresh-cdn:
+  verify-raw:
     needs: sync
     if: >-
       github.repository == 'lqqk7/Tutu_GW' && github.ref == 'refs/heads/main' &&
       !cancelled() && (github.event_name == 'push' ||
       (needs.sync.result == 'success' && (needs.sync.outputs.published != '' || inputs.cdn_base != '')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
         with:
           ref: ${{ needs.sync.outputs.published || github.sha }}
           fetch-depth: 0
           persist-credentials: false
-      - name: Test CDN refresh
-        run: python3 -B .github/scripts/test_refresh_oc_cdn.py
-      - name: Refresh and verify published OpenClash templates and providers
+      - name: Test GitHub Raw verification
+        run: python3 -B .github/scripts/test_verify_oc_raw.py
+      - name: Verify published OpenClash templates and providers on GitHub Raw
         env:
           BEFORE: ${{ github.event.before || inputs.cdn_base || github.sha }}
-        run: python3 -B .github/scripts/refresh_oc_cdn.py "$BEFORE"
+        run: python3 -B .github/scripts/verify_oc_raw.py "$BEFORE"
