@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Refresh changed OpenClash templates and providers published on main."""
+"""Verify GitHub Raw templates and refresh Fastly rule providers on main."""
 import gzip
 import json
 import re
@@ -82,14 +82,6 @@ def refresh(path: str, expected: bytes) -> bool:
             print(f"{url}: {exc}", file=sys.stderr, flush=True)
             continue
         print(f"Verified {url} (identity + gzip, {len(expected)} bytes)", flush=True)
-        if template:
-            # Keep the optional mirror warm, but report its status separately
-            # from the URL actually used by the subscription converter.
-            try:
-                purge_and_verify(CDN + path, expected)
-                print(f"Verified template mirror {CDN + path}", flush=True)
-            except FETCH_ERRORS as exc:
-                print(f"::warning::Optional Fastly template mirror {path}: {exc}", flush=True)
         return True
     return False
 

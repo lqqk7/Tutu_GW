@@ -100,34 +100,36 @@ class RefreshTest(unittest.TestCase):
 
     @patch("time.sleep")
     @patch.object(cdn, "request")
-    def test_template_requires_both_raw_variants_before_refreshing_mirror(self, request, sleep):
+    def test_template_retries_only_on_raw_until_both_variants_match(self, request, sleep):
         raw = "https://raw.githubusercontent.com/lqqk7/Tutu_GW/main/" + LITE
-        mirror = cdn.CDN + LITE
-        request.side_effect = [DATA, b"stale", DATA, DATA, OK, DATA, DATA]
+        request.side_effect = [DATA, b"stale", DATA, DATA]
         self.assertTrue(cdn.refresh(LITE, DATA))
         sleep.assert_called_once()
         self.assertEqual(request.call_args_list, [
             call(raw, encoding="identity"), call(raw, encoding="gzip"),
             call(raw, encoding="identity"), call(raw, encoding="gzip"),
-            call(mirror, method="PURGE"), call(mirror, encoding="identity"),
-            call(mirror, encoding="gzip"),
         ])
 
     @patch("time.sleep")
     @patch.object(cdn, "request")
-    def test_stale_template_origin_fails_even_when_mirror_is_current(self, request, sleep):
-        request.side_effect = lambda url, **kw: b"old" if url.startswith(cdn.RAW) else DATA
+    def test_stale_template_fails_after_raw_retries(self, request, sleep):
+        request.return_value = b"old"
         self.assertFalse(cdn.refresh(LITE, DATA))
         self.assertGreaterEqual(sum(c.args[0] for c in sleep.call_args_list), 300)
         self.assertTrue(all(c.args[0] == cdn.RAW + LITE for c in request.call_args_list))
 
     @patch.object(cdn, "request")
-    def test_stale_optional_mirror_is_reported_after_raw_success(self, request):
-        request.side_effect = [DATA, DATA, OK, DATA, b"old"]
-        with patch("builtins.print") as log:
-            self.assertTrue(cdn.refresh(LITE, DATA))
-        self.assertTrue(any(c.args[0].startswith("::warning::") and LITE in c.args[0]
-                            and "gzip differs" in c.args[0] for c in log.call_args_list))
+    def test_all_templates_only_read_github_raw(self, request):
+        request.return_value = DATA
+        for name in ("Lite", "Client", "Friend"):
+            with self.subTest(name=name):
+                path = f"OC_Rules/Custom_Clash_{name}.ini"
+                request.reset_mock()
+                self.assertTrue(cdn.refresh(path, DATA))
+                self.assertEqual(request.call_args_list, [
+                    call(cdn.RAW + path, encoding="identity"),
+                    call(cdn.RAW + path, encoding="gzip"),
+                ])
 
     @patch("time.sleep")
     @patch.object(cdn, "request")
