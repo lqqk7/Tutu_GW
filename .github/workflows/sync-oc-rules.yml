@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: '45 20 * * 0'  # 每周一 04:45 CST
   workflow_dispatch:
+    inputs:
+      cdn_base:
+        description: '补刷新该提交之后变更的规则和模板（可选，填 40 位提交 SHA）'
+        required: false
+        type: string
   push:
     branches: [main]
     paths:
@@ -97,9 +102,9 @@ jobs:
     if: >-
       github.repository == 'lqqk7/Tutu_GW' && github.ref == 'refs/heads/main' &&
       !cancelled() && (github.event_name == 'push' ||
-      (needs.sync.result == 'success' && needs.sync.outputs.published != ''))
+      (needs.sync.result == 'success' && (needs.sync.outputs.published != '' || inputs.cdn_base != '')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v5
         with:
@@ -110,5 +115,5 @@ jobs:
         run: python3 -B .github/scripts/test_refresh_oc_cdn.py
       - name: Refresh and verify published OpenClash templates and providers
         env:
-          BEFORE: ${{ github.event.before || github.sha }}
+          BEFORE: ${{ github.event.before || inputs.cdn_base || github.sha }}
         run: python3 -B .github/scripts/refresh_oc_cdn.py "$BEFORE"

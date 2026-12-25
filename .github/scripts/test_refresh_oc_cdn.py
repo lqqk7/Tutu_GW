@@ -95,7 +95,7 @@ class RefreshTest(unittest.TestCase):
         request.side_effect = [OK, b"old snapshot"] * 3 + [OK, DATA, DATA]
         self.assertTrue(cdn.refresh("OC_Rules/Custom_Clash_Lite.ini", DATA))
         self.assertEqual(sleep.call_count, 3)
-        self.assertGreater(sum(c.args[0] for c in sleep.call_args_list), 300)
+        self.assertGreaterEqual(sum(c.args[0] for c in sleep.call_args_list), 900)
 
     @patch("time.sleep")
     @patch.object(cdn, "request")

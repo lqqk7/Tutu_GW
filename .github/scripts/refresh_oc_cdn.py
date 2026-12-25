@@ -54,9 +54,10 @@ def verify(url: str, expected: bytes) -> None:
 def refresh(path: str, expected: bytes) -> bool:
     url = CDN + path
     # Even a Fastly MISS can return the previous @main snapshot just after
-    # a push. Allow the upstream cache to expire before the final retry.
-    for delay in (0, 20, 90, 240):
+    # a push. Cached branches have stayed stale for over eight minutes.
+    for delay in (0, 30, 300, 600):
         if delay:
+            print(f"Retrying {path} in {delay}s", flush=True)
             time.sleep(delay)
         try:
             reply = json.loads(request(url, method="PURGE"))
