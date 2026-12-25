@@ -53,9 +53,9 @@ def verify(url: str, expected: bytes) -> None:
 
 def refresh(path: str, expected: bytes) -> bool:
     url = CDN + path
-    # Even a Fastly MISS can return the previous @main snapshot just after
-    # a push. Cached branches have stayed stale for over eight minutes.
-    for delay in (0, 30, 300, 600):
+    # A Fastly MISS still served the previous @main snapshot 26 minutes
+    # after a push. Retry only stale files at +30s, +10m and +35m.
+    for delay in (0, 30, 570, 1500):
         if delay:
             print(f"Retrying {path} in {delay}s", flush=True)
             time.sleep(delay)

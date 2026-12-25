@@ -104,7 +104,7 @@ jobs:
       !cancelled() && (github.event_name == 'push' ||
       (needs.sync.result == 'success' && (needs.sync.outputs.published != '' || inputs.cdn_base != '')))
     runs-on: ubuntu-24.04
-    timeout-minutes: 25
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v5
         with:
