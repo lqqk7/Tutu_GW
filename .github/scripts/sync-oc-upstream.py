@@ -293,14 +293,42 @@ def insert_priority_rulesets(lines: list[str]) -> list[str]:
     return output
 
 
+def preserve_game_priority(lines: list[str]) -> list[str]:
+    # Upstream moved category-games before Microsoft and Google. Keep the
+    # deployed order (also used by Surge) when a domain belongs to both.
+    games = "ruleset=🎮 游戏平台,[]GEOSITE,category-games"
+    gfw = "ruleset=🚀 手动选择,[]GEOSITE,gfw"
+    if lines.count(games) != 1 or lines.count(gfw) != 1:
+        raise RuntimeError("Expected one category-games and one gfw rule")
+    output = lines.copy()
+    output.remove(games)
+    output.insert(output.index(gfw) + 1, games)
+    return output
+
+
 def insert_fail_closed_guards(lines: list[str]) -> list[str]:
     # Mihomo skips a rule when its selected proxy cannot carry UDP. Repeat the
     # same match with REJECT so it cannot fall through to a later direct rule.
     output: list[str] = []
+    providers: set[str] = set()
     for line in lines:
         output.append(line)
         if line.startswith("ruleset="):
             group, match = line.removeprefix("ruleset=").split(",", 1)
+            if not match.startswith("[]"):
+                # SubConverter-Extended names a provider after its filename.
+                # Repeating the URL creates a second, independently cached copy.
+                remote = re.fullmatch(
+                    r"clash-(?:classic|domain|ipcidr):https?://[^,?#]+/([A-Za-z0-9_-]+)\.(?:yaml|mrs),\d+",
+                    match,
+                )
+                if not remote:
+                    raise RuntimeError(f"Unsupported rule provider: {match}")
+                name = remote.group(1)
+                if name in providers:
+                    raise RuntimeError(f"Duplicate rule provider name: {name}")
+                providers.add(name)
+                match = f"[]RULE-SET,{name}"
             if group not in {"REJECT", "🎯 全球直连"}:
                 output.append(f"ruleset=REJECT,{match}")
     return output
@@ -698,14 +726,12 @@ def build_client_config(text: str) -> str:
 
 
 def build_friend_config(client_text: str) -> str:
-    polymarket_guard = f"ruleset=REJECT,{POLYMARKET_RULESET.removeprefix(f'ruleset={POLYMARKET_GROUP},')}"
-    ad5x_guard = f"ruleset=REJECT,{AD5X_RULESET.removeprefix(f'ruleset={AD5X_GROUP},')}"
     drop_lines = [
         INCLUDE_REMARKS,
         POLYMARKET_RULESET,
-        polymarket_guard,
+        f"ruleset=REJECT,[]RULE-SET,{POLYMARKET_PROVIDER.stem}",
         AD5X_RULESET,
-        ad5x_guard,
+        f"ruleset=REJECT,[]RULE-SET,{AD5X_PROVIDER.stem}",
         POLYMARKET_PROXY_GROUP,
         AD5X_PROXY_GROUP,
     ]
@@ -826,6 +852,7 @@ def main() -> int:
     lines = insert_base_config(lines)
     lines = insert_custom_rulesets(lines)
     lines = insert_priority_rulesets(lines)
+    lines = preserve_game_priority(lines)
     lines = insert_fail_closed_guards(lines)
     lines = replace_proxy_groups(lines)
     output = "\n".join(lines).rstrip() + "\n"

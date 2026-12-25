@@ -4,12 +4,22 @@ on:
   schedule:
     - cron: '45 20 * * 0'  # 每周一 04:45 CST
   workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - 'OC_Rules/rule/*.yaml'
+      - 'OC_Rules/Custom_Clash_*.ini'
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   sync:
+    if: github.event_name != 'push'
+    permissions:
+      contents: write
+    outputs:
+      published: ${{ steps.publish.outputs.sha }}
     runs-on: ubuntu-22.04
 
     steps:
@@ -64,14 +74,38 @@ jobs:
           fi
 
       - name: Commit rules if changed
+        id: publish
         run: |
-          if git diff --quiet -- OC_Rules; then
+          git add -- OC_Rules
+          if git diff --cached --quiet -- OC_Rules; then
             echo "No upstream OpenClash rule changes."
             exit 0
           fi
 
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add OC_Rules
           git commit -m "chore: sync oc rule snapshot"
           git push
+          echo "sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+
+  # A push made with GITHUB_TOKEN doesn't start another push workflow.
+  refresh-cdn:
+    needs: sync
+    if: >-
+      github.repository == 'lqqk7/Tutu_GW' && github.ref == 'refs/heads/main' &&
+      !cancelled() && (github.event_name == 'push' ||
+      (needs.sync.result == 'success' && needs.sync.outputs.published != ''))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.sync.outputs.published || github.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Test CDN refresh
+        run: python3 -B .github/scripts/test_refresh_oc_cdn.py
+      - name: Refresh and verify published OpenClash templates and providers
+        env:
+          BEFORE: ${{ github.event.before || github.sha }}
+        run: python3 -B .github/scripts/refresh_oc_cdn.py "$BEFORE"

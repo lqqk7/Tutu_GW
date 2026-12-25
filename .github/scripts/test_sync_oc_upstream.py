@@ -31,7 +31,28 @@ def rulesets(text):
     return [line for line in text.splitlines() if line.startswith("ruleset=")]
 
 
+def expected_guard(match):
+    if match.startswith("[]"):
+        return match
+    return "[]RULE-SET," + Path(match.split(",")[0]).stem
+
+
 class RulesetAnchorTest(unittest.TestCase):
+    def test_game_priority_stays_after_general_proxy(self):
+        games = "ruleset=🎮 游戏平台,[]GEOSITE,category-games"
+        gfw = "ruleset=🚀 手动选择,[]GEOSITE,gfw"
+        ms = "ruleset=Ⓜ️ 微软服务,[]GEOSITE,microsoft"
+        ordered = [ms, gfw, games]
+        self.assertEqual(SYNC.preserve_game_priority([games, ms, gfw]), ordered)
+        self.assertEqual(SYNC.preserve_game_priority(ordered), ordered)
+        for bad in ([games], [gfw], [games, games, gfw]):
+            with self.assertRaises(RuntimeError):
+                SYNC.preserve_game_priority(bad)
+        for path in (SYNC.TARGET, SYNC.CLIENT_TARGET, SYNC.FRIEND_TARGET):
+            rules = rulesets((ROOT / path).read_text())
+            self.assertLess(rules.index(ms), rules.index(gfw))
+            self.assertEqual(rules.index(games), rules.index(gfw) + 2)
+
     def test_cdn_host_change_preserves_custom_rules(self):
         for host in ("testingcf.jsdelivr.net", "cdn.jsdelivr.net"):
             with self.subTest(host=host):
@@ -260,9 +281,38 @@ class FailClosedGuardTest(unittest.TestCase):
         proxy = "ruleset=🤖 AI服务,clash-classic:https://example.org/AI.yaml,28800"
         final = "ruleset=🐟 漏网之鱼,[]FINAL"
         self.assertEqual(SYNC.insert_fail_closed_guards([direct, proxy, final]), [
-            direct, proxy, "ruleset=REJECT,clash-classic:https://example.org/AI.yaml,28800",
+            direct, proxy, "ruleset=REJECT,[]RULE-SET,AI",
             final, "ruleset=REJECT,[]FINAL",
         ])
+
+    def test_ambiguous_provider_names_fail_closed(self):
+        direct = "ruleset=🎯 全球直连,clash-domain:https://example.org/AI.mrs,1800"
+        for bad in ("clash-classic:https://example.org/other/AI.yaml,28800",
+                    "clash-domain:https://example.org/AI%202.mrs,1800",
+                    "clash-classic:https://example.org/other.yaml?v=2,28800"):
+            with self.subTest(bad=bad), self.assertRaises(RuntimeError):
+                SYNC.insert_fail_closed_guards([direct, f"ruleset=🚀 手动选择,{bad}"])
+
+    def test_unique_downloads_and_resolved_guard_references(self):
+        for path, count, guards in ((SYNC.TARGET, 13, 8), (SYNC.CLIENT_TARGET, 13, 8),
+                                    (SYNC.FRIEND_TARGET, 11, 6)):
+            declared = set()
+            referenced = set()
+            for rule in rulesets((ROOT / path).read_text()):
+                group, match = rule[8:].split(",", 1)
+                if match.startswith("[]RULE-SET,"):
+                    name = match.split(",")[1]
+                    self.assertEqual(group, "REJECT")
+                    self.assertIn(name, declared)
+                    self.assertNotIn(name, referenced)
+                    referenced.add(name)
+                elif not match.startswith("[]"):
+                    self.assertNotEqual(group, "REJECT")
+                    name = Path(match.split(",")[0]).stem
+                    self.assertNotIn(name, declared)
+                    declared.add(name)
+            self.assertEqual((len(declared), len(referenced)), (count, guards))
+            self.assertIn("AI_Classical", referenced)
 
     def test_every_generated_proxy_rule_has_an_adjacent_reject_guard(self):
         for path in (SYNC.TARGET, SYNC.CLIENT_TARGET):
@@ -271,12 +321,12 @@ class FailClosedGuardTest(unittest.TestCase):
                 group, match = line.removeprefix("ruleset=").split(",", 1)
                 if group not in {"REJECT", "🎯 全球直连"}:
                     self.assertLess(index + 1, len(rules))
-                    self.assertEqual(rules[index + 1], f"ruleset=REJECT,{match}")
+                    self.assertEqual(rules[index + 1], f"ruleset=REJECT,{expected_guard(match)}")
                 elif group == "REJECT" and line not in {SYNC.IPV6_BLOCK_RULESET, SYNC.QUIC_BLOCK_RULESET}:
                     self.assertGreater(index, 0)
                     previous_group, previous_match = rules[index - 1].removeprefix("ruleset=").split(",", 1)
                     self.assertNotIn(previous_group, {"REJECT", "🎯 全球直连"})
-                    self.assertEqual(match, previous_match)
+                    self.assertEqual(match, expected_guard(previous_match))
             for direct in ("[]GEOSITE,private", "[]GEOIP,private,no-resolve", "[]GEOSITE,cn",
                            "[]GEOIP,cn,no-resolve", "[]GEOSITE,category-games@cn"):
                 self.assertIn(f"ruleset=🎯 全球直连,{direct}", rules)
@@ -665,7 +715,7 @@ class FriendConfigTest(unittest.TestCase):
             group, match = line.removeprefix("ruleset=").split(",", 1)
             if group not in {"REJECT", "🎯 全球直连"}:
                 self.assertLess(index + 1, len(rules))
-                self.assertEqual(rules[index + 1], f"ruleset=REJECT,{match}")
+                self.assertEqual(rules[index + 1], f"ruleset=REJECT,{expected_guard(match)}")
 
 
 if __name__ == "__main__":
