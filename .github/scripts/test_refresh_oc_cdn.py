@@ -52,11 +52,11 @@ class AssetSelectionTest(unittest.TestCase):
     @patch.object(cdn, "refresh")
     def test_one_failure_does_not_skip_other_files(self, refresh, git):
         git.side_effect = [(AI + "\0" + AD5X + "\0").encode(), b"", DATA, DATA]
-        refresh.side_effect = [False, True]
+        refresh.side_effect = lambda path, expected: path != AI
         with patch("builtins.print") as log:
             self.assertEqual(cdn.main(BEFORE), 1)
         log.assert_called_once_with(f"::error::CDN refresh failed: {AI}")
-        self.assertEqual(refresh.call_args_list, [call(AI, DATA), call(AD5X, DATA)])
+        self.assertCountEqual(refresh.call_args_list, [call(AI, DATA), call(AD5X, DATA)])
 
 
 class RefreshTest(unittest.TestCase):
@@ -88,6 +88,14 @@ class RefreshTest(unittest.TestCase):
         self.assertTrue(cdn.refresh(AI, DATA))
         self.assertEqual(request.call_args_list.count(call(cdn.CDN + AI, method="PURGE")), 2)
         sleep.assert_called_once()
+
+    @patch("time.sleep")
+    @patch.object(cdn, "request")
+    def test_origin_still_old_after_edge_purge(self, request, sleep):
+        request.side_effect = [OK, b"old snapshot"] * 3 + [OK, DATA, DATA]
+        self.assertTrue(cdn.refresh("OC_Rules/Custom_Clash_Lite.ini", DATA))
+        self.assertEqual(sleep.call_count, 3)
+        self.assertGreater(sum(c.args[0] for c in sleep.call_args_list), 300)
 
     @patch("time.sleep")
     @patch.object(cdn, "request")

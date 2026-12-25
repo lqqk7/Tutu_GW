@@ -8,6 +8,7 @@ import sys
 import time
 import urllib.request
 import zlib
+from concurrent.futures import ThreadPoolExecutor
 from http.client import HTTPException
 
 # The running OpenClash profile uses this host instead of GitHub Raw. A generic
@@ -52,7 +53,9 @@ def verify(url: str, expected: bytes) -> None:
 
 def refresh(path: str, expected: bytes) -> bool:
     url = CDN + path
-    for delay in (0, 5, 15, 30):
+    # Even a Fastly MISS can return the previous @main snapshot just after
+    # a push. Allow the upstream cache to expire before the final retry.
+    for delay in (0, 20, 90, 240):
         if delay:
             time.sleep(delay)
         try:
@@ -60,7 +63,7 @@ def refresh(path: str, expected: bytes) -> bool:
             if not isinstance(reply, dict) or reply.get("status") != "ok":
                 raise ValueError(f"Fastly did not confirm purge: {reply!r}")
             verify(url, expected)
-            print(f"Verified {path} (identity + gzip, {len(expected)} bytes)")
+            print(f"Verified {path} (identity + gzip, {len(expected)} bytes)", flush=True)
             return True
         except (OSError, HTTPException, EOFError, ValueError, zlib.error) as exc:
             print(f"{path}: {exc}", file=sys.stderr, flush=True)
@@ -76,13 +79,16 @@ def main(before: str) -> int:
     # A newer push may already have published another version of a provider.
     newer = git("diff", "--no-renames", "--name-only", "-z", "HEAD", "origin/main", "--", RULES)
     superseded = set(newer.decode().split("\0"))
-    failed = []
+    pending = {}
     for path in paths:
         if path in superseded:
             print(f"Skipping {path}: main has moved on")
             continue
-        if not refresh(path, git("show", f"HEAD:{path}")):
-            failed.append(path)
+        pending[path] = git("show", f"HEAD:{path}")
+    # One stale object must not delay purging the other changed files.
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        results = pool.map(refresh, pending, pending.values())
+        failed = [path for path, ok in zip(pending, results) if not ok]
     if failed:
         print(f"::error::CDN refresh failed: {', '.join(failed)}")
         return 1

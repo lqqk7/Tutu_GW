@@ -73,6 +73,9 @@ jobs:
             exit 1
           fi
 
+      - name: Test CDN refresh before publishing
+        run: python3 -B .github/scripts/test_refresh_oc_cdn.py
+
       - name: Commit rules if changed
         id: publish
         run: |
