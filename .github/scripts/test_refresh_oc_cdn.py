@@ -9,6 +9,7 @@ import refresh_oc_cdn as cdn
 
 AI = "OC_Rules/rule/AI_Classical.yaml"
 AD5X = "OC_Rules/rule/AD5X_Classical.yaml"
+LITE = "OC_Rules/Custom_Clash_Lite.ini"
 BEFORE = "a" * 40
 DATA = b"payload:\n  - DOMAIN-SUFFIX,claude.ai\n"
 OK = b'{"status":"ok"}'
@@ -93,9 +94,40 @@ class RefreshTest(unittest.TestCase):
     @patch.object(cdn, "request")
     def test_origin_still_old_after_edge_purge(self, request, sleep):
         request.side_effect = [OK, b"old snapshot"] * 3 + [OK, DATA, DATA]
-        self.assertTrue(cdn.refresh("OC_Rules/Custom_Clash_Lite.ini", DATA))
+        self.assertTrue(cdn.refresh(AI, DATA))
         self.assertEqual(sleep.call_count, 3)
         self.assertGreaterEqual(sum(c.args[0] for c in sleep.call_args_list), 30 * 60)
+
+    @patch("time.sleep")
+    @patch.object(cdn, "request")
+    def test_template_requires_both_raw_variants_before_refreshing_mirror(self, request, sleep):
+        raw = "https://raw.githubusercontent.com/lqqk7/Tutu_GW/main/" + LITE
+        mirror = cdn.CDN + LITE
+        request.side_effect = [DATA, b"stale", DATA, DATA, OK, DATA, DATA]
+        self.assertTrue(cdn.refresh(LITE, DATA))
+        sleep.assert_called_once()
+        self.assertEqual(request.call_args_list, [
+            call(raw, encoding="identity"), call(raw, encoding="gzip"),
+            call(raw, encoding="identity"), call(raw, encoding="gzip"),
+            call(mirror, method="PURGE"), call(mirror, encoding="identity"),
+            call(mirror, encoding="gzip"),
+        ])
+
+    @patch("time.sleep")
+    @patch.object(cdn, "request")
+    def test_stale_template_origin_fails_even_when_mirror_is_current(self, request, sleep):
+        request.side_effect = lambda url, **kw: b"old" if url.startswith(cdn.RAW) else DATA
+        self.assertFalse(cdn.refresh(LITE, DATA))
+        self.assertGreaterEqual(sum(c.args[0] for c in sleep.call_args_list), 300)
+        self.assertTrue(all(c.args[0] == cdn.RAW + LITE for c in request.call_args_list))
+
+    @patch.object(cdn, "request")
+    def test_stale_optional_mirror_is_reported_after_raw_success(self, request):
+        request.side_effect = [DATA, DATA, OK, DATA, b"old"]
+        with patch("builtins.print") as log:
+            self.assertTrue(cdn.refresh(LITE, DATA))
+        self.assertTrue(any(c.args[0].startswith("::warning::") and LITE in c.args[0]
+                            and "gzip differs" in c.args[0] for c in log.call_args_list))
 
     @patch("time.sleep")
     @patch.object(cdn, "request")
